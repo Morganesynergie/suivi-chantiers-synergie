@@ -1784,6 +1784,41 @@ function inpiCompanyUrl(siret) {
   const siren = sirenFromSiret(siret);
   return siren ? `https://data.inpi.fr/entreprises/${siren}` : "https://data.inpi.fr/recherche_avancee/entreprises";
 }
+// Envoi d'un fichier vers l'URL signée Supabase Storage. Le fichier est
+// d'abord LU en mémoire : si le navigateur n'arrive pas à le lire (fichier en
+// ligne seulement sur Dropbox/OneDrive, fichier modifié ou verrouillé par un
+// autre programme...), on le dit clairement au lieu de l'opaque "Failed to
+// fetch". L'envoi est retenté 2 fois en cas de coupure réseau passagère.
+async function putSignedFile(signedUrl, file, defaultMessage = "Échec de l'envoi du document.") {
+  let body;
+  try {
+    body = new Blob([await file.arrayBuffer()], { type: file.type || "application/octet-stream" });
+  } catch {
+    throw new Error(`Impossible de lire « ${file.name} » sur cet ordinateur (fichier en ligne seulement, verrouillé ou déplacé ?). Copie-le d'abord sur le Bureau puis réessaie.`);
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(signedUrl, {
+        method: "PUT",
+        headers: { "content-type": body.type },
+        body,
+      });
+      if (res.ok) return;
+      // Réponse reçue mais refusée par Supabase : inutile de réessayer.
+      let detail = "";
+      try { detail = (await res.text()).slice(0, 200); } catch {}
+      throw new Error(`${defaultMessage} (erreur ${res.status}${detail ? " : " + detail : ""})`);
+    } catch (err) {
+      if (err instanceof TypeError) {
+        // coupure réseau / requête bloquée : on retente
+        await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error(`${defaultMessage} Connexion au stockage impossible (réseau, VPN, antivirus ou pare-feu ?) — réessaie dans un instant.`);
+}
 // Dernière pièce déposée pour un type donné (le "dossier courant") — les
 // autres entrées du tableau restent des archives consultables mais ne
 // comptent plus pour la péremption. Triée sur la date SAISIE par Morgane
@@ -4517,23 +4552,20 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
            Fournisseur, Envoi, Val. BET...) demandées par Morgane, le tableau
            ne rentre plus confortablement en portrait — le navigateur propose
            directement l'impression/l'enregistrement PDF en paysage. */
-        @page{size:A4 landscape;margin:12mm 14mm;}
+        @page{size:A4 landscape;margin:8mm 10mm;}
         body{font-family:system-ui,sans-serif;color:#16233B;padding:32px;}
-        h1{font-size:22px;margin:0 0 2px 0;color:#16233B;}
-        .eyebrow{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#8A93A3;margin-bottom:4px;}
-        .subtitle{font-size:13px;color:#5B6779;margin:0 0 18px 0;}
-        h3{font-size:13.5px;font-weight:700;margin-top:26px;margin-bottom:8px;color:#16233B;border-bottom:1px solid #E5E1D8;padding-bottom:6px;}
-        .header{display:flex;align-items:center;justify-content:space-between;border-bottom:2px solid #16233B;padding-bottom:16px;margin-bottom:24px;}
-        .header img{height:34px;}
-        .header .meta{text-align:right;font-size:11px;color:#5B6472;}
-        .info-tiles{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:18px;}
-        .info-tile{background:#F7F5EF;border-radius:8px;padding:9px 14px;flex:1;min-width:140px;}
-        .info-tile-label{display:block;font-size:10px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#9AA3B1;margin-bottom:3px;}
-        .info-tile-value{display:block;font-size:13px;font-weight:600;}
-        .stat-row{display:flex;gap:12px;margin-bottom:26px;}
-        .stat-card{flex:1;background:#F7F5EF;border-radius:10px;padding:14px 16px;}
-        .stat-label{display:block;font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#8A93A3;margin-bottom:4px;}
-        .stat-value{display:block;font-size:18px;font-weight:700;color:#16233B;}
+        h1{font-size:17px;margin:0;color:#16233B;line-height:1.2;}
+        .eyebrow{font-size:9px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#8A93A3;margin-bottom:1px;}
+        .subtitle{font-size:11px;color:#5B6779;margin:1px 0 0 0;}
+        h3{font-size:12px;font-weight:700;margin-top:12px;margin-bottom:4px;color:#16233B;border-bottom:1px solid #E5E1D8;padding-bottom:3px;break-after:avoid;}
+        .header{display:flex;align-items:center;justify-content:space-between;gap:14px;border-bottom:2px solid #16233B;padding-bottom:6px;margin-bottom:8px;}
+        .header-title{flex:1;min-width:0;}
+        .header img{height:24px;}
+        .header .meta{text-align:right;font-size:9.5px;color:#5B6472;white-space:nowrap;}
+        .stat-row{display:flex;gap:8px;margin-bottom:6px;}
+        .stat-card{flex:1;background:#F7F5EF;border-radius:6px;padding:4px 10px;display:flex;align-items:baseline;justify-content:space-between;gap:8px;}
+        .stat-label{font-size:8.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#8A93A3;}
+        .stat-value{font-size:12.5px;font-weight:700;color:#16233B;white-space:nowrap;}
         /* PAS de table-layout:fixed ici, volontairement : avec 14 colonnes,
            deviner une largeur fixe pour chacune coupait les nombres en plein
            milieu ("23 962,54 €" à cheval sur 2 lignes) dès que la vraie
@@ -4543,9 +4575,11 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
            la largeur nécessaire à SON contenu réel, jamais moins — et
            "Fournisseur"/"Paiement" (texte libre, parfois long) se partagent
            le reste de la place et peuvent, eux, revenir à la ligne. */
-        table{width:100%;border-collapse:collapse;font-size:10.5px;}
-        th,td{border:1px solid #ddd;padding:5px 6px;text-align:left;overflow-wrap:break-word;}
-        th{background:#F7F5EF;font-size:10px;text-transform:uppercase;letter-spacing:.02em;color:#5B6472;white-space:nowrap;}
+        table{width:100%;border-collapse:collapse;font-size:9.5px;}
+        thead{display:table-header-group;}
+        tr{break-inside:avoid;}
+        th,td{border:1px solid #ddd;padding:2px 4px;text-align:left;overflow-wrap:break-word;line-height:1.25;}
+        th{background:#F7F5EF;font-size:8.5px;text-transform:uppercase;letter-spacing:.02em;color:#5B6472;white-space:nowrap;}
         tbody tr:nth-child(even){background:#FBFAF7;}
         td.nowrap{white-space:nowrap;}
         .close-bar{position:sticky;top:0;z-index:10;background:linear-gradient(120deg,#16233B 0%,#22314D 100%);padding:10px 16px;margin:-32px -32px 24px -32px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;box-shadow:0 2px 10px rgba(22,35,59,0.25);}
@@ -4561,7 +4595,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
           .close-bar-brand img{height:20px;}
           .print-btn,.close-btn{padding:7px 11px;font-size:12px;}
         }
-        @media print { .close-bar{display:none;} }
+        @media print { .close-bar{display:none;} body{padding:0;} }
       </style></head><body>
       <div class="close-bar">
         <div class="close-bar-brand">
@@ -4575,17 +4609,15 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
       </div>
       <div class="header">
         <img src="${LOGO_SYNERGIE}" alt="SYNERGIE BTP" />
+        <div class="header-title">
+          <div class="eyebrow">Suivi de chantier</div>
+          <h1>${chantier.titre}</h1>
+          <p class="subtitle">${chantier.client || "Client non renseigné"}${chantier.nChantier ? " · " + chantier.nChantier : ""}</p>
+        </div>
         <div class="meta">Édité le ${fmtDate(new Date().toISOString().slice(0, 10))}</div>
       </div>
-      <div class="eyebrow">Suivi de chantier</div>
-      <h1>${chantier.titre}</h1>
-      <p class="subtitle">${chantier.client || "Client non renseigné"}${chantier.nChantier ? " · " + chantier.nChantier : ""}</p>
-      <div class="info-tiles">
-        <div class="info-tile"><span class="info-tile-label">BET / Architecte</span><span class="info-tile-value">${chantier.betArchi || "—"}</span></div>
-        <div class="info-tile"><span class="info-tile-label">Démarrage</span><span class="info-tile-value">${chantier.dateDemarrage ? fmtDate(chantier.dateDemarrage) : "—"}</span></div>
-        <div class="info-tile"><span class="info-tile-label">Durée prévue</span><span class="info-tile-value">${chantier.dureePrevue || "—"}</span></div>
-      </div>
       <div class="stat-row">
+        <div class="stat-card"><span class="stat-label">Durée prévue</span><span class="stat-value">${chantier.dureePrevue || "—"}</span></div>
         <div class="stat-card"><span class="stat-label">Marché HT total</span><span class="stat-value">${fmtEUR(totalMarcheHtX)}</span></div>
         <div class="stat-card"><span class="stat-label">Facturé HT</span><span class="stat-value">${fmtEUR(totalFactureX)}</span></div>
         <div class="stat-card"><span class="stat-label">En attente de règlement</span><span class="stat-value" style="color:${totalAttenteX > 0.01 ? "#B45309" : "#15803D"}">${fmtEUR(totalAttenteX)}</span></div>
@@ -4662,12 +4694,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
       });
       const signData = await signRes.json().catch(() => ({}));
       if (!signRes.ok) throw new Error(signData.error || "Échec de l'envoi du document.");
-      const putRes = await fetch(signData.signedUrl, {
-        method: "PUT",
-        headers: { "content-type": file.type || "application/octet-stream" },
-        body: file,
-      });
-      if (!putRes.ok) throw new Error("Échec de l'envoi du document.");
+      await putSignedFile(signData.signedUrl, file, "Échec de l'envoi du document.");
       const newEntry = { id: uid("doc"), fileName: signData.fileName, filePath: signData.path, uploadedAt: new Date().toISOString() };
       if (isMultiDocKey(key)) {
         const existing = docEntriesArray(chantier.documents || {}, key);
@@ -4957,12 +4984,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
       });
       const signData = await signRes.json().catch(() => ({}));
       if (!signRes.ok) throw new Error(signData.error || "Échec de l'envoi du PDF.");
-      const putRes = await fetch(signData.signedUrl, {
-        method: "PUT",
-        headers: { "content-type": fileToUpload.type || "application/octet-stream" },
-        body: fileToUpload,
-      });
-      if (!putRes.ok) throw new Error("Échec de l'envoi du PDF.");
+      await putSignedFile(signData.signedUrl, fileToUpload, "Échec de l'envoi du PDF.");
       // Déposer l'état d'acompte (EA) ou, pour une situation prorata, la
       // facture signée (F) vaut validation BET : la date du jour est
       // enregistrée automatiquement dans "Validation BET" de la situation.
@@ -5053,12 +5075,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
         });
         const signData = await signRes.json().catch(() => ({}));
         if (!signRes.ok) throw new Error(signData.error || "Échec de l'envoi du PDF.");
-        const putRes = await fetch(signData.signedUrl, {
-          method: "PUT",
-          headers: { "content-type": file.type || "application/octet-stream" },
-          body: file,
-        });
-        if (!putRes.ok) throw new Error("Échec de l'envoi du PDF.");
+        await putSignedFile(signData.signedUrl, file, "Échec de l'envoi du PDF.");
         newMetas.push({ id: uid("ff"), fileName: signData.fileName, filePath: signData.path, uploadedAt: new Date().toISOString() });
       }
       if (newMetas.length) {
