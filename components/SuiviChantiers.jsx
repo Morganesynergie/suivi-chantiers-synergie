@@ -4950,9 +4950,6 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
       ["Client", chantier.client || "—"],
       ["N° de chantier", chantier.nChantier || "—"],
       ["BET / Architecte", chantier.betArchi || "—"],
-      ["Démarrage", chantier.dateDemarrage ? fmtDate(chantier.dateDemarrage) : "—"],
-      ["Durée prévue", chantier.dureePrevue || "—"],
-      ["Réception", chantier.dateReception ? fmtDate(chantier.dateReception) : "—"],
     ].map(([k, v]) => `<div class="info"><span class="info-label">${k}</span><span class="info-value">${esc(v)}</span></div>`).join("");
 
     const html = `
