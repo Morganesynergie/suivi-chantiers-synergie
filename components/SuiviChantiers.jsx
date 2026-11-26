@@ -88,7 +88,7 @@ function fmtDate(iso) {
 }
 function fmtPct(n) {
   if (n === null || n === undefined || isNaN(n)) return "—";
-  return (n * 100).toLocaleString("fr-FR", { maximumFractionDigits: 1 }) + " %";
+  return (n * 100).toLocaleString("fr-FR", { maximumFractionDigits: 1 }) + "\u00A0%";
 }
 
 // Écrit un nombre entier (0 à 999 999 999) en toutes lettres, en français —
@@ -814,6 +814,170 @@ function AvanceDemarragePdfModal({ chantier, marche, onClose, onGenerated }) {
         <div className="mt-4 flex justify-end gap-2">
           <Btn variant="ghost" onClick={onClose}>Fermer</Btn>
           <Btn variant="primary" disabled={!ht} onClick={generate}>Générer le PDF</Btn>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+// ---------- Demande de libération de la retenue de garantie ----------
+// Courrier au client (PDF via openPrintableDocument) demandant la libération
+// de la RG : montants par marché, déjà libéré, reste à libérer, rappel de la
+// réception et du délai (garantie d'1 an + 1 mois), et demande de mainlevée
+// de la caution bancaire quand un marché est couvert par caution.
+function LiberationRgPdfModal({ chantier, onClose }) {
+  const marches = (chantier.marches || []).filter((m) => m.type !== "prorata");
+  const rgParMarche = marches.map((m) => ({
+    m,
+    retenu: Math.round((chantier.situations || []).filter((s) => s.marcheId === m.id).reduce((a, s) => a + (Number(s.rg) || 0), 0) * 100) / 100,
+  }));
+  const totalRetenu = Math.round(rgParMarche.reduce((a, r) => a + r.retenu, 0) * 100) / 100;
+  const dejaLibere = Math.round((chantier.rgReglees || []).reduce((a, r) => a + (Number(r.montant) || 0), 0) * 100) / 100;
+  const resteInitial = Math.max(0, Math.round((totalRetenu - dejaLibere) * 100) / 100);
+  const cautions = marches.filter((m) => m.rgMode === "banque");
+  const [destinataire, setDestinataire] = useState(chantier.client || "");
+  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [dateReception, setDateReception] = useState(chantier.dateReception || "");
+  const [reserves, setReserves] = useState("sans");
+  const [montant, setMontant] = useState(resteInitial ? String(resteInitial) : "");
+  const [genError, setGenError] = useState("");
+  const isPublic = chantier.marchePublic === true;
+  const montantNum = parseFloat(montant) || 0;
+  const finGarantie = dateReception ? addYearsIso(dateReception, 1) : null;
+
+  function generate() {
+    setGenError("");
+    const esc = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const destHtml = (destinataire || "Client non renseigné").split("\n").map((l) => l.trim()).filter(Boolean).map((l) => `<div>${esc(l)}</div>`).join("");
+    const cadre = isPublic
+      ? "conformément aux stipulations du CCAG applicable et du Code de la commande publique, la retenue de garantie devant être restituée au plus tard un mois après l'expiration du délai de garantie"
+      : "conformément à la loi n°71-584 du 16 juillet 1971, la retenue de garantie devant être restituée au plus tard un mois après l'expiration du délai d'un an à compter de la réception, en l'absence d'opposition motivée du maître d'ouvrage";
+    const tableRows = rgParMarche.filter((r) => r.retenu > 0).map((r) => `<tr><td>${esc(marcheDisplayName(r.m))}</td><td class="num">${r.m.montantHt ? fmtEUR(r.m.montantHt) : "—"}</td><td class="num">${fmtEUR(r.retenu)}</td></tr>`).join("");
+    const cautionsHtml = cautions.length ? `
+      <p>Par ailleurs, ${cautions.length > 1 ? "les marchés suivants sont couverts par une caution bancaire" : "le marché suivant est couvert par une caution bancaire"} en substitution de la retenue de garantie (${cautions.map((m) => esc(marcheDisplayName(m)) + (m.montantCaution ? " — " + fmtEUR(m.montantCaution) : "")).join(" ; ")}). Nous vous demandons de bien vouloir nous remettre la <strong>mainlevée de cette caution</strong> à l'issue du délai de garantie.</p>` : "";
+    const receptionTxt = dateReception
+      ? `Les travaux ont fait l'objet d'une réception en date du <strong>${fmtDate(dateReception)}</strong>${reserves === "sans" ? " sans réserve" : reserves === "levees" ? ", les réserves formulées ayant été levées" : ""}. Le délai de garantie d'un an ${finGarantie && finGarantie <= new Date().toISOString().slice(0, 10) ? "est arrivé à expiration le" : "arrive à expiration le"} <strong>${fmtDate(finGarantie)}</strong>.`
+      : "Les travaux ont fait l'objet d'une réception et le délai de garantie d'un an est arrivé à son terme.";
+    const html = `
+      <html><head><title>Libération de RG — ${esc(chantier.titre)}</title>
+      <style>
+        @page{size:A4 portrait;margin:14mm 16mm;}
+        body{font-family:system-ui,sans-serif;color:#16233B;padding:32px;font-size:12.5px;line-height:1.5;}
+        .close-bar{position:sticky;top:0;z-index:10;background:linear-gradient(120deg,#16233B 0%,#22314D 100%);padding:10px 16px;margin:-32px -32px 24px -32px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;}
+        .close-bar-brand{display:flex;align-items:center;gap:10px;}
+        .close-bar-brand img{height:22px;width:auto;display:block;}
+        .close-bar-label{color:rgba(255,255,255,0.55);font-size:10.5px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;}
+        .close-bar-actions{display:flex;gap:8px;margin-left:auto;}
+        .print-btn{background:#2B6CB0;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-size:12.5px;font-weight:700;cursor:pointer;}
+        .close-btn{background:rgba(255,255,255,0.06);color:#fff;border:1px solid rgba(255,255,255,0.3);border-radius:8px;padding:8px 12px;font-size:12.5px;font-weight:600;cursor:pointer;}
+        @media print { .close-bar{display:none;} body{padding:0;} }
+        .top-header{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:26px;}
+        .top-header img{height:40px;}
+        .company-box{text-align:right;font-size:11px;color:#3A4558;line-height:1.5;}
+        .company-box .company-name{font-size:16px;font-weight:700;color:#16233B;margin-bottom:2px;}
+        .meta-row{display:flex;justify-content:space-between;gap:20px;margin-bottom:22px;}
+        .dest{min-width:240px;max-width:280px;line-height:1.45;}
+        .dest .dest-name{font-weight:700;}
+        .lieu{font-size:12px;color:#3A4558;}
+        .objet{border:1.5px solid #16233B;border-radius:6px;padding:8px 12px;margin-bottom:16px;}
+        .objet .k{font-weight:700;}
+        table{width:100%;border-collapse:collapse;margin:10px 0;font-size:12px;}
+        th,td{border:1px solid #ccc;padding:5px 8px;text-align:left;}
+        th{background:#F7F5EF;font-size:10.5px;text-transform:uppercase;color:#5B6472;}
+        td.num{text-align:right;white-space:nowrap;}
+        tr.total td{font-weight:700;background:#F7F5EF;}
+        tr.final td{font-weight:800;background:#16233B;color:#fff;}
+        .iban{margin-top:6px;padding:7px 10px;background:#F7F5EF;border-radius:6px;font-size:11.5px;}
+        .sign{margin-top:28px;display:flex;justify-content:flex-end;}
+        .sign div{width:240px;}
+        .sign .space{height:70px;}
+        .company-footer{margin-top:30px;padding-top:8px;border-top:1px solid #C9C2AE;font-size:9.5px;color:#8A93A3;text-align:center;}
+      </style></head><body>
+      <div class="close-bar">
+        <div class="close-bar-brand"><img src="${LOGO_SYNERGIE}" alt="SYNERGIE BTP" /><span class="close-bar-label">Aperçu avant impression</span></div>
+        <div class="close-bar-actions">
+          <button class="print-btn" onclick="window.print()">🖨️ Imprimer / Enregistrer en PDF</button>
+          <button class="close-btn" onclick="window.close()">✕ Fermer</button>
+        </div>
+      </div>
+      <div class="top-header">
+        <img src="${LOGO_SYNERGIE}" alt="SYNERGIE BTP" />
+        <div class="company-box">
+          <div class="company-name">SYNERGIE BTP</div>
+          <div>${SYNERGIE_BTP_COORDS.adresse}</div>
+          <div>SIRET : ${SYNERGIE_BTP_COORDS.siret}</div>
+          <div>Tél. : ${SYNERGIE_BTP_COORDS.tel} - email : ${SYNERGIE_BTP_COORDS.email}</div>
+        </div>
+      </div>
+      <div class="meta-row">
+        <div class="lieu">Petit-Bourg, le ${fmtDate(date)}</div>
+        <div class="dest">${destHtml}</div>
+      </div>
+      <div class="objet">
+        <div><span class="k">Objet :</span> Demande de libération de la retenue de garantie</div>
+        <div><span class="k">Chantier :</span> ${esc(chantier.titre)}${chantier.nChantier ? " — " + esc(chantier.nChantier) : ""}</div>
+      </div>
+      <p>Madame, Monsieur,</p>
+      <p>${receptionTxt}</p>
+      <p>À ce jour, la retenue de garantie opérée sur nos situations de travaux s'élève à <strong>${fmtEUR(totalRetenu)}</strong>${dejaLibere > 0 ? `, dont ${fmtEUR(dejaLibere)} ont déjà été libérés` : ""} :</p>
+      <table>
+        <thead><tr><th>Marché</th><th>Montant HT du marché</th><th>RG retenue</th></tr></thead>
+        <tbody>
+          ${tableRows || '<tr><td colspan="3" style="text-align:center;color:#999">—</td></tr>'}
+          <tr class="total"><td colspan="2">Total retenue de garantie</td><td class="num">${fmtEUR(totalRetenu)}</td></tr>
+          ${dejaLibere > 0 ? `<tr><td colspan="2">Déjà libérée</td><td class="num">− ${fmtEUR(dejaLibere)}</td></tr>` : ""}
+          <tr class="final"><td colspan="2">RG dont nous demandons la libération</td><td class="num">${fmtEUR(montantNum)}</td></tr>
+        </tbody>
+      </table>
+      <p><em>Soit ${montantEnLettresFr(montantNum)}</em></p>
+      <p>En conséquence, ${cadre}, nous vous prions de bien vouloir procéder au règlement de cette somme de <strong>${fmtEUR(montantNum)}</strong> dans les meilleurs délais, par virement sur le compte suivant :</p>
+      <div class="iban">IBAN SYNERGIE BTP : <strong>${SYNERGIE_BTP_COORDS.iban}</strong></div>
+      ${cautionsHtml}
+      <p>Restant à votre disposition pour tout renseignement complémentaire, nous vous prions d'agréer, Madame, Monsieur, l'expression de nos salutations distinguées.</p>
+      <div class="sign"><div>${esc(SYNERGIE_REPRESENTANT)}<div class="space"></div></div></div>
+      <div class="company-footer">
+        ${SYNERGIE_BTP_COORDS.adresse} - Tél : ${SYNERGIE_BTP_COORDS.tel} - email : ${SYNERGIE_BTP_COORDS.email}<br/>
+        SAS au capital de ${SYNERGIE_BTP_COORDS.capital} - SIRET : ${SYNERGIE_BTP_COORDS.siret} - APE ${SYNERGIE_BTP_COORDS.ape}
+      </div>
+      </body></html>
+    `;
+    openPrintableDocument(html, { fileName: `Liberation_RG_${sanitizeFileName(chantier.titre)}.pdf`, onError: setGenError });
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(22,35,59,0.55)" }}>
+      <Card className="w-full max-w-lg p-5 max-h-[90vh] overflow-y-auto">
+        <div className="flex items-center justify-between mb-1">
+          <h3 className="font-semibold text-base" style={{ color: COLORS.ink }}>Libération de RG</h3>
+          <button onClick={onClose}><X size={18} color={COLORS.inkSoft} /></button>
+        </div>
+        <p className="text-xs mb-4" style={{ color: COLORS.inkSoft }}>
+          Courrier de demande de libération de la retenue de garantie de {chantier.titre}. RG retenue : {fmtEUR(totalRetenu)}{dejaLibere > 0 ? ` · déjà libérée : ${fmtEUR(dejaLibere)}` : ""}.
+        </p>
+        <div className="flex flex-col gap-3">
+          <Field label="Client (nom + adresse, une ligne par info)">
+            <textarea value={destinataire} onChange={(e) => setDestinataire(e.target.value)} rows={3} style={{ ...inputStyle, resize: "vertical", fontFamily: "inherit" }} className="outline-none focus:ring-2" />
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Date du courrier"><TextInput type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+            <Field label="Date de réception des travaux"><TextInput type="date" value={dateReception} onChange={(e) => setDateReception(e.target.value)} /></Field>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Réserves à la réception">
+              <select value={reserves} onChange={(e) => setReserves(e.target.value)} style={inputStyle} className="outline-none focus:ring-2">
+                <option value="sans">Sans réserve</option>
+                <option value="levees">Réserves levées</option>
+                <option value="aucune">Ne rien préciser</option>
+              </select>
+            </Field>
+            <Field label="Montant de RG à libérer (€)"><TextInput type="number" step="0.01" value={montant} onChange={(e) => setMontant(e.target.value)} /></Field>
+          </div>
+          {!dateReception && <p className="text-xs" style={{ color: COLORS.amber }}>Renseignez la date de réception pour qu'elle figure dans le courrier avec la fin du délai de garantie.</p>}
+          {genError && <p className="text-xs" style={{ color: COLORS.red }}>{genError}</p>}
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <Btn variant="ghost" onClick={onClose}>Fermer</Btn>
+          <Btn variant="primary" disabled={!montantNum} onClick={generate}>Générer le PDF</Btn>
         </div>
       </Card>
     </div>
@@ -4144,6 +4308,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
   // déduction sur la ligne "acompte") : porte l'id du marché concerné
   // pendant que la modale de saisie/génération est ouverte, null sinon.
   const [addPdfMarcheId, setAddPdfMarcheId] = useState(null);
+  const [showLiberationRg, setShowLiberationRg] = useState(false);
   // Id de l'entrée de sous-traitance dont la modale "Générer le contrat"
   // (voir ContratSousTraitancePdfModal) est ouverte, null sinon — même
   // principe que addPdfMarcheId ci-dessus.
@@ -4557,7 +4722,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
         <h3>${marcheDisplayName(m)}${m.montantHt ? " — " + fmtEUR(m.montantHt) + " HT marché" : ""}</h3>
         <table>
           <thead><tr>
-            <th>N°</th><th>Facture</th><th>Date</th><th>% Av.</th><th>Mt HT</th><th>TTC</th><th>RG</th>
+            <th>N°</th><th>Facture</th><th>Date</th><th style="min-width:46px">% Av.</th><th>Mt HT</th><th>TTC</th><th>RG</th>
             <th>Prorata</th><th>Remb. ADD</th><th>Fournisseur</th><th>À recevoir</th><th>Envoi</th><th>Val. BET</th><th>Paiement</th>
           </tr></thead>
           <tbody>${rows || '<tr><td colspan="14" style="text-align:center;color:#999">Aucune situation</td></tr>'}</tbody>
@@ -4689,12 +4854,19 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
     const sitHtml = (m) => {
       const sits = sitsOf(m);
       const isPro = m.type === "prorata";
+      // Colonnes facultatives : masquées si elles sont vides (0 / rien) sur
+      // TOUTES les situations du bloc.
+      const hasRg = sits.some((x) => Number(x.rg) > 0);
+      const hasProrata = sits.some((x) => Number(x.prorata) > 0);
+      const hasRemb = sits.some((x) => Number(x.rembAdd) > 0);
+      const hasCess = sits.some((x) => (x.fournisseurs || []).some((f) => Number(f.montant) > 0));
+      const nCols = 7 + (hasRg ? 1 : 0) + (hasProrata ? 1 : 0) + (hasRemb ? 1 : 0) + (hasCess ? 1 : 0);
       const rows = sits.map((x) => {
         const recu = montantEffectivementRecu(x);
         return `<tr>
           <td class="nowrap">${x.nSituation ?? "—"}</td><td class="nowrap">${esc(x.nFact || "—")}</td><td class="nowrap">${fmtDate(x.dateFacture)}</td>
-          ${R(fmtEUR(x.montantHt))}${R(fmtEUR(x.montantTtc))}${R(x.rg ? fmtEUR(x.rg) : "—")}${R(x.prorata ? fmtEUR(x.prorata) : "—")}${R(x.rembAdd ? fmtEUR(x.rembAdd) : "—")}
-          ${R((x.fournisseurs || []).length ? fmtEUR(sum(x.fournisseurs, (f) => f.montant)) : "—")}${R(fmtEUR(x.totalARecevoir))}
+          ${R(fmtEUR(x.montantHt))}${R(fmtEUR(x.montantTtc))}${hasRg ? R(x.rg ? fmtEUR(x.rg) : "—") : ""}${hasProrata ? R(x.prorata ? fmtEUR(x.prorata) : "—") : ""}${hasRemb ? R(x.rembAdd ? fmtEUR(x.rembAdd) : "—") : ""}
+          ${hasCess ? R((x.fournisseurs || []).length ? fmtEUR(sum(x.fournisseurs, (f) => f.montant)) : "—") : ""}${R(fmtEUR(x.totalARecevoir))}
           <td class="nowrap">${recu > 0 ? fmtEUR(recu) + (x.datePaiement ? "<br/><span class='sub'>le " + fmtDate(x.datePaiement) + "</span>" : "") : "<span class='sub'>en attente</span>"}</td>
         </tr>`;
       }).join("");
@@ -4702,10 +4874,10 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
       return `
         <h3>${esc(marcheDisplayName(m))}${!isPro && m.montantHt ? " — " + fmtEUR(m.montantHt) + " HT" : ""}</h3>
         <table>
-          <thead><tr><th>N°</th><th>Facture</th><th>Date</th><th>HT</th><th>TTC</th><th>RG</th><th>Prorata</th><th>Remb. ADD</th><th>Cessions</th><th>À recevoir</th><th>Réglé</th></tr></thead>
+          <thead><tr><th>N°</th><th>Facture</th><th>Date</th><th>HT</th><th>TTC</th>${hasRg ? "<th>RG</th>" : ""}${hasProrata ? "<th>Prorata</th>" : ""}${hasRemb ? "<th>Remb. ADD</th>" : ""}${hasCess ? "<th>Cessions</th>" : ""}<th>À recevoir</th><th>Réglé</th></tr></thead>
           <tbody>
-            ${rows || '<tr><td colspan="11" style="text-align:center;color:#999">Aucune situation</td></tr>'}
-            ${sits.length ? `<tr class="total"><td colspan="3">Total</td>${R(tot((x) => x.montantHt))}${R(tot((x) => x.montantTtc))}${R(tot((x) => x.rg))}${R(tot((x) => x.prorata))}${R(tot((x) => x.rembAdd))}${R(fmtEUR(sum(sits, (x) => sum(x.fournisseurs || [], (f) => f.montant))))}${R(tot((x) => x.totalARecevoir))}${R(fmtEUR(sum(sits, montantEffectivementRecu)))}</tr>` : ""}
+            ${rows || `<tr><td colspan="${nCols}" style="text-align:center;color:#999">Aucune situation</td></tr>`}
+            ${sits.length ? `<tr class="total"><td colspan="3">Total</td>${R(tot((x) => x.montantHt))}${R(tot((x) => x.montantTtc))}${hasRg ? R(tot((x) => x.rg)) : ""}${hasProrata ? R(tot((x) => x.prorata)) : ""}${hasRemb ? R(tot((x) => x.rembAdd)) : ""}${hasCess ? R(fmtEUR(sum(sits, (x) => sum(x.fournisseurs || [], (f) => f.montant)))) : ""}${R(tot((x) => x.totalARecevoir))}${R(fmtEUR(sum(sits, montantEffectivementRecu)))}</tr>` : ""}
           </tbody>
         </table>`;
     };
@@ -4731,10 +4903,10 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
           ${line("Total facturé HT", fmtEUR(sum(allSits, (x) => x.montantHt)))}
           ${line("TVA", fmtEUR(totTva))}
           ${line("Total facturé TTC", fmtEUR(totTtc), "strong")}
-          ${line("− Retenue de garantie retenue", fmtEUR(totRg))}
-          ${line("− Prorata", fmtEUR(totProrata))}
-          ${line("− Avance de démarrage remboursée", fmtEUR(totRembAdd))}
-          ${line("− Cessions fournisseurs", fmtEUR(totCessions))}
+          ${totRg > 0.005 ? line("− Retenue de garantie retenue", fmtEUR(totRg)) : ""}
+          ${totProrata > 0.005 ? line("− Prorata", fmtEUR(totProrata)) : ""}
+          ${totRembAdd > 0.005 ? line("− Avance de démarrage remboursée", fmtEUR(totRembAdd)) : ""}
+          ${totCessions > 0.005 ? line("− Cessions fournisseurs", fmtEUR(totCessions)) : ""}
           ${line("= Net à recevoir (situations)", fmtEUR(totARecevoir), "strong")}
           ${line("Déjà réglé", fmtEUR(totRegle))}
           ${line("Reste à régler (hors RG)", fmtEUR(resteARegler), "final")}
@@ -5840,6 +6012,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
         <div className="flex gap-2 items-center">
           <Btn variant="ghost" size="sm" onClick={exportChantierPdf}>Exporter en PDF</Btn>
           <Btn variant="ghost" size="sm" onClick={exportDgdPdf}>DGD</Btn>
+          <Btn variant="ghost" size="sm" onClick={() => setShowLiberationRg(true)}>Libération de RG</Btn>
           {unlocked && <Btn variant="ghost" size="sm" onClick={() => setHeaderEdit(!headerEdit)}>{headerEdit ? "Fermer" : "Modifier les infos"}</Btn>}
           {unlocked && !chantier.isFacturesLibres && !chantier.archived && (
             confirmClose ? (
@@ -6077,7 +6250,12 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
               </div>
             );
           })}
-          {unlocked && FIXED_DOC_TYPES.filter((t) => !(chantier.docTypesActifs || []).includes(t.key)).map((t) => (
+        </div>
+        {/* Tous les petits "+" (types de documents, avenant, bulle perso) sur
+            UNE même ligne, sous les bulles de documents. */}
+        {unlocked && (
+        <div className="flex flex-wrap gap-2 items-center mt-3 pt-3" style={{ borderTop: `1px dashed ${COLORS.line}` }}>
+          {FIXED_DOC_TYPES.filter((t) => !(chantier.docTypesActifs || []).includes(t.key)).map((t) => (
             <button
               key={t.key}
               onClick={() => toggleDocTypeActif(t.key)}
@@ -6098,6 +6276,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
             </button>
           )}
         </div>
+        )}
       </Card>
 
       {!chantier.isFacturesLibres && (
@@ -6830,7 +7009,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
                       {!isProrata && <th className="text-left font-medium px-3 py-2">N°</th>}
                       <th className="text-left font-medium px-2 py-2">Facture</th>
                       <th className="text-left font-medium px-2 py-2">Date</th>
-                      {!isProrata && <th className="text-right font-medium px-2 py-2">% Av.</th>}
+                      {!isProrata && <th className="text-right font-medium px-3 py-2 whitespace-nowrap" style={{ minWidth: 70 }}>% Av.</th>}
                       <th className="text-right font-medium px-2 py-2">Mt HT</th>
                       <th className="text-right font-medium px-2 py-2">TTC</th>
                       {!isProrata && (
@@ -6926,7 +7105,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
                           </span>
                         </td>
                         <td className="px-2 py-2">{fmtDate(s.dateFacture)}</td>
-                        {!isProrata && <td className="px-2 py-2 text-right tabular-nums">{fmtPct(pctMap.get(s.id) ?? s.pctAvancement)}</td>}
+                        {!isProrata && <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap" style={{ minWidth: 70 }}>{fmtPct(pctMap.get(s.id) ?? s.pctAvancement)}</td>}
                         <td className="px-2 py-2 text-right tabular-nums">{fmtEUR(s.montantHt)}</td>
                         <td className="px-2 py-2 text-right tabular-nums">{fmtEUR(s.montantTtc)}</td>
                         {!isProrata && (
@@ -7243,6 +7422,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
           onUnmark={() => unmarkPaid(payingSituation.id)}
         />
       )}
+      {showLiberationRg && <LiberationRgPdfModal chantier={chantier} onClose={() => setShowLiberationRg(false)} />}
       {addPdfMarcheId && (
         <AvanceDemarragePdfModal
           chantier={chantier}
