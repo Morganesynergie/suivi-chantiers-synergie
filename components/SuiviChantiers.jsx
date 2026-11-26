@@ -4863,7 +4863,8 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
       const nCols = 7 + (hasRg ? 1 : 0) + (hasProrata ? 1 : 0) + (hasRemb ? 1 : 0) + (hasCess ? 1 : 0);
       const rows = sits.map((x) => {
         const recu = montantEffectivementRecu(x);
-        return `<tr>
+        // Situation pas encore réglée : toute la ligne en orange.
+        return `<tr class="${x.paye ? "" : "unpaid"}">
           <td class="nowrap">${x.nSituation ?? "—"}</td><td class="nowrap">${esc(x.nFact || "—")}</td><td class="nowrap">${fmtDate(x.dateFacture)}</td>
           ${R(fmtEUR(x.montantHt))}${R(fmtEUR(x.montantTtc))}${hasRg ? R(x.rg ? fmtEUR(x.rg) : "—") : ""}${hasProrata ? R(x.prorata ? fmtEUR(x.prorata) : "—") : ""}${hasRemb ? R(x.rembAdd ? fmtEUR(x.rembAdd) : "—") : ""}
           ${hasCess ? R((x.fournisseurs || []).length ? fmtEUR(sum(x.fournisseurs, (f) => f.montant)) : "—") : ""}${R(fmtEUR(x.totalARecevoir))}
@@ -4980,9 +4981,11 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
         td.nowrap{white-space:nowrap;}
         .sub{font-size:8.5px;color:#8A93A3;}
         tr.total td{background:#F7F5EF;font-weight:700;}
+        tr.unpaid td{color:#C2570C;font-weight:600;}
+        tr.unpaid .sub{color:#C2570C;}
         table.kv{width:100%;}
         table.kv tr.strong td{font-weight:700;background:#FBFAF7;}
-        table.kv tr.final td{font-weight:800;background:#16233B;color:#fff;font-size:10px;}
+        table.kv tr.final td{font-weight:800;background:#FDECEA;color:#C0262D;font-size:10px;border:1.5px solid #C0262D;}
         .sign{display:flex;gap:24px;margin-top:8px;break-inside:avoid;}
         .sign div{flex:1;border:1px solid #bbb;border-radius:6px;height:52px;padding:4px 8px;font-size:8.5px;color:#5B6472;}
         .note{font-size:8px;color:#8A93A3;margin-top:3px;}
