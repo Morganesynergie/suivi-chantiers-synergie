@@ -4053,6 +4053,22 @@ const TVA_REGIMES = {
   "autoliq": { label: "Autoliquidée (0 %)", rate: 0 },
 };
 
+// Prorata d'un bloc : le % saisi dans "Modifier les infos" peut l'être sous
+// forme de fraction (0.01 = 1 %) ou de pourcentage (1.5 = 1,5 %) — les deux
+// existent dans les données. Au-delà de 0.1 on le lit comme un pourcentage
+// (un prorata de 10 % et plus n'existe pas), en dessous comme une fraction.
+function prorataRate(m) {
+  const v = parseFloat(m && m.prorataPct);
+  if (!v || v <= 0) return 0;
+  return v > 0.1 ? v / 100 : v;
+}
+// Montant du prorata d'une situation = % du bloc × montant TTC de la situation.
+function autoProrataAmount(m, ttc) {
+  if (!m || m.type === "prorata") return 0;
+  const r = prorataRate(m);
+  return r ? Math.round(ttc * r * 100) / 100 : 0;
+}
+
 const emptySituation = () => ({
   id: uid("sit"), nSituation: "", nFact: "", dateFacture: "", pctAvancement: "",
   montantHt: "", tva: "", montantTtc: "", rg: "", avanceDeduite: "", prorata: "", rembAdd: "",
@@ -4193,7 +4209,9 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
     // sur l'auto, même en mode "banque"/"aucune" (cas rare mais possible
     // d'une RG malgré tout retenue en plus de la caution).
     const rg = f.rg !== "" ? num(f.rg) : (rgOff ? 0 : Math.round(ttc * rgPct * 100) / 100);
-    const prorata = num(f.prorata);
+    // Prorata auto (% du bloc × TTC) tant que le champ est vide ; une valeur
+    // saisie (même 0) prime toujours.
+    const prorata = f.prorata !== "" && f.prorata != null ? num(f.prorata) : autoProrataAmount(marche, ttc);
     const remb = num(f.rembAdd);
     const fournisseurs = (f.fournisseurs || []).map((x) => ({ nom: x.nom || "", montant: num(x.montant) })).filter((x) => x.nom || x.montant);
     const fournisseurTotal = fournisseurs.reduce((a, x) => a + x.montant, 0);
@@ -4274,7 +4292,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
     const rgOff = selMarcheCalc.rgMode === "banque" || selMarcheCalc.rgMode === "aucune";
     const rgPct = typeof selMarcheCalc.rgPct === "number" ? selMarcheCalc.rgPct : 0.05;
     const rg = f.rg !== "" ? num(f.rg) : (rgOff ? 0 : Math.round(ttc * rgPct * 100) / 100);
-    const prorata = num(f.prorata);
+    const prorata = f.prorata !== "" && f.prorata != null ? num(f.prorata) : autoProrataAmount(selMarcheCalc, ttc);
     const fournisseurTotal = (f.fournisseurs || []).reduce((a, x) => a + (num(x.montant) || 0), 0);
     const remb = num(f.rembAdd);
     return Math.round((ttc - rg - prorata - fournisseurTotal - remb) * 100) / 100;
@@ -4626,6 +4644,223 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
       </body></html>
     `;
     const fileName = `Suivi_${sanitizeFileName(chantier.titre)}.pdf`;
+    openPrintableDocument(html, { fileName, onError: setExportPdfError });
+  }
+
+  // DGD — Décompte Général Définitif : récapitulatif de fin de chantier prêt à
+  // être imprimé/enregistré en PDF (marchés, situations, retenues, ADD, RG,
+  // cessions fournisseurs, reste à régler, zone de signatures).
+  function exportDgdPdf() {
+    setExportPdfError("");
+    const esc = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const r2 = (n) => Math.round(n * 100) / 100;
+    const tvaRate = (m) => TVA_REGIMES[m.tvaRegime]?.rate ?? 0.085;
+    const marchesDgd = chantier.marches.filter((m) => m.type !== "prorata");
+    const blocsProrata = chantier.marches.filter((m) => m.type === "prorata");
+    const sitsOf = (m) => chantier.situations.filter((s) => s.marcheId === m.id).sort((a, b) => (a.dateFacture || "").localeCompare(b.dateFacture || ""));
+    const sum = (arr, f) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
+
+    // --- 1. Marchés ---
+    const marcheRows = marchesDgd.map((m) => {
+      const sits = sitsOf(m);
+      const ht = Number(m.montantHt) || 0;
+      const ttc = marcheTtc(m);
+      const factHt = sum(sits, (x) => x.montantHt);
+      const factTtc = sum(sits, (x) => x.montantTtc);
+      const resteHt = r2(ht - factHt);
+      return { m, ht, ttc, factHt, factTtc, resteHt };
+    });
+    const totMarcheHt = sum(marcheRows, (r) => r.ht);
+    const totMarcheTtc = r2(sum(marcheRows, (r) => r.ttc));
+    const totFactHt = sum(marcheRows, (r) => r.factHt);
+    const totFactTtc = sum(marcheRows, (r) => r.factTtc);
+    const totResteHt = r2(totMarcheHt - totFactHt);
+    const R = (v, extra = "") => `<td class="num${extra}">${v}</td>`;
+    const marcheTable = `
+      <table>
+        <thead><tr><th>Désignation</th><th>Montant HT</th><th>TVA</th><th>Montant TTC</th><th>Facturé HT</th><th>Facturé TTC</th><th>Reste à facturer HT</th></tr></thead>
+        <tbody>
+          ${marcheRows.map((r) => `<tr><td>${esc(marcheDisplayName(r.m))}</td>${R(fmtEUR(r.ht))}${R(TVA_REGIMES[r.m.tvaRegime]?.label || "8,5 %")}${R(fmtEUR(r.ttc))}${R(fmtEUR(r.factHt))}${R(fmtEUR(r.factTtc))}${R(fmtEUR(r.resteHt))}</tr>`).join("") || '<tr><td colspan="7" style="text-align:center;color:#999">Aucun marché</td></tr>'}
+          <tr class="total"><td>TOTAL</td>${R(fmtEUR(totMarcheHt))}${R("")}${R(fmtEUR(totMarcheTtc))}${R(fmtEUR(totFactHt))}${R(fmtEUR(totFactTtc))}${R(fmtEUR(totResteHt))}</tr>
+        </tbody>
+      </table>`;
+
+    // --- 2. Situations par bloc ---
+    const sitHtml = (m) => {
+      const sits = sitsOf(m);
+      const isPro = m.type === "prorata";
+      const rows = sits.map((x) => {
+        const recu = montantEffectivementRecu(x);
+        return `<tr>
+          <td class="nowrap">${x.nSituation ?? "—"}</td><td class="nowrap">${esc(x.nFact || "—")}</td><td class="nowrap">${fmtDate(x.dateFacture)}</td>
+          ${R(fmtEUR(x.montantHt))}${R(fmtEUR(x.montantTtc))}${R(x.rg ? fmtEUR(x.rg) : "—")}${R(x.prorata ? fmtEUR(x.prorata) : "—")}${R(x.rembAdd ? fmtEUR(x.rembAdd) : "—")}
+          ${R((x.fournisseurs || []).length ? fmtEUR(sum(x.fournisseurs, (f) => f.montant)) : "—")}${R(fmtEUR(x.totalARecevoir))}
+          <td class="nowrap">${recu > 0 ? fmtEUR(recu) + (x.datePaiement ? "<br/><span class='sub'>le " + fmtDate(x.datePaiement) + "</span>" : "") : "<span class='sub'>en attente</span>"}</td>
+        </tr>`;
+      }).join("");
+      const tot = (f) => fmtEUR(sum(sits, f));
+      return `
+        <h3>${esc(marcheDisplayName(m))}${!isPro && m.montantHt ? " — " + fmtEUR(m.montantHt) + " HT" : ""}</h3>
+        <table>
+          <thead><tr><th>N°</th><th>Facture</th><th>Date</th><th>HT</th><th>TTC</th><th>RG</th><th>Prorata</th><th>Remb. ADD</th><th>Cessions</th><th>À recevoir</th><th>Réglé</th></tr></thead>
+          <tbody>
+            ${rows || '<tr><td colspan="11" style="text-align:center;color:#999">Aucune situation</td></tr>'}
+            ${sits.length ? `<tr class="total"><td colspan="3">Total</td>${R(tot((x) => x.montantHt))}${R(tot((x) => x.montantTtc))}${R(tot((x) => x.rg))}${R(tot((x) => x.prorata))}${R(tot((x) => x.rembAdd))}${R(fmtEUR(sum(sits, (x) => sum(x.fournisseurs || [], (f) => f.montant))))}${R(tot((x) => x.totalARecevoir))}${R(fmtEUR(sum(sits, montantEffectivementRecu)))}</tr>` : ""}
+          </tbody>
+        </table>`;
+    };
+    const sitsBlocs = [...marchesDgd, ...blocsProrata].map(sitHtml).join("");
+
+    // --- 3. Décompte ---
+    const allSits = chantier.situations;
+    const totRg = sum(allSits, (x) => x.rg);
+    const totProrata = sum(allSits, (x) => x.prorata);
+    const totRembAdd = sum(allSits, (x) => x.rembAdd);
+    const totCessions = sum(allSits, (x) => sum(x.fournisseurs || [], (f) => f.montant));
+    const totTtc = sum(allSits, (x) => x.montantTtc);
+    const totARecevoir = sum(allSits, (x) => x.totalARecevoir);
+    const totRegle = sum(allSits, montantEffectivementRecu);
+    const resteARegler = soldeAttenteChantier(allSits);
+    const totTva = r2(totTtc - sum(allSits, (x) => x.montantHt));
+    const rgLibere = sum(chantier.rgReglees || [], (x) => x.montant);
+    const rgRestant = r2(totRg - rgLibere);
+    const line = (label, value, cls = "") => `<tr class="${cls}"><td>${label}</td><td class="num">${value}</td></tr>`;
+    const decompte = `
+      <table class="kv">
+        <tbody>
+          ${line("Total facturé HT", fmtEUR(sum(allSits, (x) => x.montantHt)))}
+          ${line("TVA", fmtEUR(totTva))}
+          ${line("Total facturé TTC", fmtEUR(totTtc), "strong")}
+          ${line("− Retenue de garantie retenue", fmtEUR(totRg))}
+          ${line("− Prorata", fmtEUR(totProrata))}
+          ${line("− Avance de démarrage remboursée", fmtEUR(totRembAdd))}
+          ${line("− Cessions fournisseurs", fmtEUR(totCessions))}
+          ${line("= Net à recevoir (situations)", fmtEUR(totARecevoir), "strong")}
+          ${line("Déjà réglé", fmtEUR(totRegle))}
+          ${line("Reste à régler (hors RG)", fmtEUR(resteARegler), "final")}
+        </tbody>
+      </table>`;
+
+    // ADD
+    const addRows = marchesDgd.filter((m) => m.addMontant).map((m) => {
+      const remb = addRembourseTotal(m.id);
+      return `<tr><td>${esc(marcheDisplayName(m))}</td><td class="nowrap">${m.addDate ? fmtDate(m.addDate) : "—"}</td>${R(fmtEUR(m.addMontant))}${R(fmtEUR(Number(m.addRecu) || 0))}${R(fmtEUR(remb))}${R(fmtEUR(r2(m.addMontant - remb)))}</tr>`;
+    }).join("");
+    const addTable = addRows ? `
+      <h3>Avances de démarrage (TTC)</h3>
+      <table><thead><tr><th>Marché</th><th>Date</th><th>Montant ADD</th><th>Reçu</th><th>Remboursé</th><th>Reste à rembourser</th></tr></thead><tbody>${addRows}</tbody></table>` : "";
+
+    // RG
+    const rgParBloc = marchesDgd.map((m) => {
+      const sits = sitsOf(m);
+      const retenu = sum(sits, (x) => x.rg);
+      const mode = m.rgMode === "banque" ? "Caution bancaire" + (m.montantCaution ? " " + fmtEUR(m.montantCaution) : "") : m.rgMode === "aucune" ? "Pas de RG" : fmtPct(typeof m.rgPct === "number" ? m.rgPct : 0.05);
+      return `<tr><td>${esc(marcheDisplayName(m))}</td><td>${mode}</td>${R(fmtEUR(retenu))}</tr>`;
+    }).join("");
+    const rgReglees = (chantier.rgReglees || []).map((x) => `<tr><td colspan="2">RG libérée le ${fmtDate(x.dateReglee)}${x.nom ? " — " + esc(x.nom) : ""}</td>${R("− " + fmtEUR(x.montant))}</tr>`).join("");
+    const rgTable = `
+      <h3>Retenue de garantie</h3>
+      <table><thead><tr><th>Marché</th><th>Mode</th><th>RG retenue</th></tr></thead><tbody>
+        ${rgParBloc}
+        ${rgReglees}
+        <tr class="total"><td colspan="2">RG restant à libérer</td>${R(fmtEUR(rgRestant))}</tr>
+      </tbody></table>`;
+
+    // Cessions fournisseurs par nom
+    const cess = {};
+    for (const x of allSits) for (const f of (x.fournisseurs || [])) { const k = (f.nom || "—").trim() || "—"; cess[k] = (cess[k] || 0) + (Number(f.montant) || 0); }
+    const cessRows = Object.entries(cess).map(([k, v]) => `<tr><td>${esc(k)}</td>${R(fmtEUR(v))}</tr>`).join("");
+    const cessTable = cessRows ? `
+      <h3>Cessions fournisseurs déduites</h3>
+      <table class="kv"><tbody>${cessRows}<tr class="total"><td>Total</td>${R(fmtEUR(totCessions))}</tr></tbody></table>` : "";
+
+    const infos = [
+      ["Client", chantier.client || "—"],
+      ["N° de chantier", chantier.nChantier || "—"],
+      ["BET / Architecte", chantier.betArchi || "—"],
+      ["Démarrage", chantier.dateDemarrage ? fmtDate(chantier.dateDemarrage) : "—"],
+      ["Durée prévue", chantier.dureePrevue || "—"],
+      ["Réception", chantier.dateReception ? fmtDate(chantier.dateReception) : "—"],
+    ].map(([k, v]) => `<div class="info"><span class="info-label">${k}</span><span class="info-value">${esc(v)}</span></div>`).join("");
+
+    const html = `
+      <html><head><title>DGD — ${esc(chantier.titre)}</title>
+      <style>
+        @page{size:A4 portrait;margin:10mm 12mm;}
+        body{font-family:system-ui,sans-serif;color:#16233B;padding:32px;font-size:10.5px;}
+        h1{font-size:18px;margin:0;line-height:1.2;}
+        h2{font-size:13px;margin:16px 0 4px 0;color:#16233B;text-transform:uppercase;letter-spacing:.04em;border-bottom:2px solid #16233B;padding-bottom:2px;break-after:avoid;}
+        h3{font-size:11.5px;font-weight:700;margin:10px 0 4px 0;border-bottom:1px solid #E5E1D8;padding-bottom:2px;break-after:avoid;}
+        .eyebrow{font-size:9px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#8A93A3;margin-bottom:1px;}
+        .header{display:flex;align-items:center;justify-content:space-between;gap:14px;border-bottom:2px solid #16233B;padding-bottom:6px;margin-bottom:8px;}
+        .header img{height:26px;}
+        .header-title{flex:1;min-width:0;}
+        .header .meta{text-align:right;font-size:9.5px;color:#5B6472;white-space:nowrap;}
+        .infos{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 10px;margin-bottom:4px;}
+        .info{background:#F7F5EF;border-radius:5px;padding:3px 8px;display:flex;flex-direction:column;}
+        .info-label{font-size:8px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#8A93A3;}
+        .info-value{font-size:11px;font-weight:600;}
+        table{width:100%;border-collapse:collapse;font-size:9.5px;margin-bottom:4px;}
+        thead{display:table-header-group;}
+        tr{break-inside:avoid;}
+        th,td{border:1px solid #ddd;padding:2px 5px;text-align:left;line-height:1.25;}
+        th{background:#F7F5EF;font-size:8.5px;text-transform:uppercase;letter-spacing:.02em;color:#5B6472;}
+        td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;}
+        td.nowrap{white-space:nowrap;}
+        .sub{font-size:8.5px;color:#8A93A3;}
+        tr.total td{background:#F7F5EF;font-weight:700;}
+        table.kv{width:62%;margin-left:auto;}
+        table.kv tr.strong td{font-weight:700;background:#FBFAF7;}
+        table.kv tr.final td{font-weight:800;background:#16233B;color:#fff;font-size:11px;}
+        .sign{display:flex;gap:24px;margin-top:14px;break-inside:avoid;}
+        .sign div{flex:1;border:1px solid #bbb;border-radius:6px;height:68px;padding:6px 8px;font-size:9.5px;color:#5B6472;}
+        .note{font-size:9px;color:#8A93A3;margin-top:6px;}
+        .close-bar{position:sticky;top:0;z-index:10;background:linear-gradient(120deg,#16233B 0%,#22314D 100%);padding:10px 16px;margin:-32px -32px 24px -32px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;}
+        .close-bar-brand{display:flex;align-items:center;gap:10px;}
+        .close-bar-brand img{height:22px;width:auto;display:block;}
+        .close-bar-label{color:rgba(255,255,255,0.55);font-size:10.5px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;}
+        .close-bar-actions{display:flex;gap:8px;margin-left:auto;}
+        .print-btn{background:#2B6CB0;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-size:12.5px;font-weight:700;cursor:pointer;}
+        .close-btn{background:rgba(255,255,255,0.06);color:#fff;border:1px solid rgba(255,255,255,0.3);border-radius:8px;padding:8px 12px;font-size:12.5px;font-weight:600;cursor:pointer;}
+        @media print { .close-bar{display:none;} body{padding:0;} }
+      </style></head><body>
+      <div class="close-bar">
+        <div class="close-bar-brand"><img src="${LOGO_SYNERGIE}" alt="SYNERGIE BTP" /><span class="close-bar-label">Aperçu avant impression</span></div>
+        <div class="close-bar-actions">
+          <button class="print-btn" onclick="window.print()">🖨️ Imprimer / Enregistrer en PDF</button>
+          <button class="close-btn" onclick="window.close()">✕ Fermer</button>
+        </div>
+      </div>
+      <div class="header">
+        <img src="${LOGO_SYNERGIE}" alt="SYNERGIE BTP" />
+        <div class="header-title">
+          <div class="eyebrow">Décompte général définitif — DGD</div>
+          <h1>${esc(chantier.titre)}</h1>
+        </div>
+        <div class="meta">Édité le ${fmtDate(new Date().toISOString().slice(0, 10))}</div>
+      </div>
+      <div class="infos">${infos}</div>
+
+      <h2>1. Marchés et avenants</h2>
+      ${marcheTable}
+
+      <h2>2. Détail des situations</h2>
+      ${sitsBlocs}
+
+      <h2>3. Décompte général</h2>
+      ${decompte}
+      ${addTable}
+      ${rgTable}
+      ${cessTable}
+      <p class="note">Montants en euros. Le reste à régler tient compte des trop-perçus / écarts de règlement déjà constatés ; la retenue de garantie restant à libérer est à part.</p>
+
+      <div class="sign">
+        <div>Pour l'entreprise — SYNERGIE BTP<br/>Date, nom, signature</div>
+        <div>Pour le maître d'ouvrage / client<br/>Date, nom, signature</div>
+      </div>
+      </body></html>
+    `;
+    const fileName = `DGD_${sanitizeFileName(chantier.titre)}.pdf`;
     openPrintableDocument(html, { fileName, onError: setExportPdfError });
   }
 
@@ -5604,6 +5839,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
         </div>
         <div className="flex gap-2 items-center">
           <Btn variant="ghost" size="sm" onClick={exportChantierPdf}>Exporter en PDF</Btn>
+          <Btn variant="ghost" size="sm" onClick={exportDgdPdf}>DGD</Btn>
           {unlocked && <Btn variant="ghost" size="sm" onClick={() => setHeaderEdit(!headerEdit)}>{headerEdit ? "Fermer" : "Modifier les infos"}</Btn>}
           {unlocked && !chantier.isFacturesLibres && !chantier.archived && (
             confirmClose ? (
@@ -5651,30 +5887,6 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
           ))}
         </div>
       )}
-
-      <Card className="p-0 mb-4 overflow-hidden">
-        <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>
-          {[
-            { icon: Building2, label: "BET / Architecte", value: chantier.betArchi },
-            { icon: Clock, label: "Démarrage", value: chantier.dateDemarrage ? fmtDate(chantier.dateDemarrage) : null },
-            { icon: Clock, label: "Durée prévue", value: chantier.dureePrevue },
-          ].map((it, i) => (
-            <div
-              key={it.label}
-              className="flex items-center gap-2.5 px-3.5 py-3"
-              style={{ borderLeft: i === 0 ? "none" : `1px solid ${COLORS.line}`, borderTop: "none" }}
-            >
-              <div className="flex items-center justify-center rounded-md shrink-0" style={{ width: 30, height: 30, background: COLORS.accentSoft }}>
-                <it.icon size={15} color={COLORS.accent} />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[10px] font-medium uppercase tracking-wide" style={{ color: COLORS.inkSoft }}>{it.label}</div>
-                <div className="text-sm font-medium truncate" style={{ color: it.value ? COLORS.ink : COLORS.inkSoft }}>{it.value || "non renseigné"}</div>
-              </div>
-            </div>
-          ))}
-        </div>
-      </Card>
 
       <Card className="p-4 mb-4" style={{ border: `1px solid ${missingDocs.length ? "#E8C4BE" : "#BFE0CD"}` }}>
         <div className="flex items-center gap-3 mb-3">
@@ -6216,7 +6428,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
                           </p>
                         </Field>
                       )}
-                      <Field label="Prorata % (ex 0.01)"><TextInput type="number" step="0.001" value={m.prorataPct ?? ""} onChange={(e) => updateMarche(m.id, { prorataPct: e.target.value === "" ? "" : parseFloat(e.target.value) })} /></Field>
+                      <Field label="Prorata % du TTC (ex 1,5 ou 0.015) — calcule le prorata des situations"><TextInput type="number" step="0.001" value={m.prorataPct ?? ""} onChange={(e) => updateMarche(m.id, { prorataPct: e.target.value === "" ? "" : parseFloat(e.target.value) })} /></Field>
                       <Field label="% ADD (T.T.C.)"><TextInput type="number" step="0.1" value={addPctDisplay(m)} onChange={(e) => handleAddPctChange(m, e.target.value)} placeholder="ex. 40" /></Field>
                       <Field label="ADD (montant T.T.C.)"><TextInput type="number" value={m.addMontant ?? ""} onChange={(e) => handleAddMontantChange(m, e.target.value)} /></Field>
                       <Field label="Date ADD"><TextInput type="date" value={m.addDate || ""} onChange={(e) => updateMarche(m.id, { addDate: e.target.value })} /></Field>
@@ -6335,6 +6547,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
       ) : (
         <>
           <ResponsiveGrid min={130} className="mb-3">
+            <Card className="p-3"><div className="text-xs" style={{ color: COLORS.inkSoft }}>BET / Archi</div><div className="text-sm font-semibold" style={{ color: chantier.betArchi ? COLORS.ink : COLORS.inkSoft }}>{chantier.betArchi || "non renseigné"}</div></Card>
             <Card className="p-3"><div className="text-xs" style={{ color: COLORS.inkSoft }}>Marché HT (total)</div><div className="text-sm font-semibold tabular-nums">{fmtEUR(totalMarcheHt)}</div></Card>
             <Card className="p-3"><div className="text-xs" style={{ color: COLORS.inkSoft }}>Marché TTC (total)</div><div className="text-sm font-semibold tabular-nums">{fmtEUR(totalMarcheTtc)}</div></Card>
             <Card className="p-3"><div className="text-xs" style={{ color: COLORS.inkSoft }}>Facturé TTC</div><div className="text-sm font-semibold tabular-nums">{fmtEUR(totalFactureTtc)}</div></Card>
@@ -6553,21 +6766,39 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-sm font-semibold" style={{ color: scheme.name }}>{marcheDisplayName(m)}</span>
                 {!isProrata && <Pill color={scheme.pill}>{fmtEUR(m.montantHt)} HT marché · {fmtEUR(marcheTtc(m))} TTC</Pill>}
-                <span className="text-xs" style={{ color: COLORS.inkSoft }}>
-                  facturé {fmtEUR(totalHt)}
-                  {!isProrata && (
-                    <>
-                      {m.montantHt ? ` · reste à facturer ${fmtEUR(Math.round((m.montantHt - totalHt) * 100) / 100)}` : ""}
-                      {" · RG "}{m.rgMode === "banque" ? "caution banque" : m.rgMode === "aucune" ? "pas de RG" : fmtPct(m.rgPct)}
-                      {/* Le reste à recevoir sur l'ADD (règlement partiel) ne s'affiche
-                          plus ici : il fait doublon avec "Règlements en attente", qui
-                          centralise déjà toutes les ADD non réglées (voir
-                          buildReglementGroups) — cette ligne ne montre plus que le
-                          suivi du remboursement/crédit de l'ADD sur les situations. */}
-                      {m.addMontant ? ` · ADD ${fmtEUR(m.addMontant)} TTC${m.addDate ? " le " + fmtDate(m.addDate) : ""} · déjà remboursé ${fmtEUR(addRembourseTotal(m.id))} · reste à rembourser ${fmtEUR(addResteARembourser(m.id))}` : ""}
-                    </>
-                  )}
-                </span>
+                {(() => {
+                  const totalTtcBloc = sits.reduce((a, x) => a + (x.montantTtc || 0), 0);
+                  const totalRgBloc = sits.reduce((a, x) => a + (x.rg || 0), 0);
+                  const resteHt = Math.round(((m.montantHt || 0) - totalHt) * 100) / 100;
+                  const resteTtc = Math.round(marcheTtc(m) * (m.montantHt ? resteHt / m.montantHt : 0) * 100) / 100;
+                  const cols = [
+                    [["Facturé HT", fmtEUR(totalHt)], ["Facturé TTC", fmtEUR(totalTtcBloc)]],
+                  ];
+                  if (!isProrata) {
+                    if (m.montantHt) cols.push([["Reste à facturer HT", fmtEUR(resteHt)], ["Reste à facturer TTC", fmtEUR(resteTtc)]]);
+                    cols.push([
+                      ["RG", m.rgMode === "banque" ? "caution banque" : m.rgMode === "aucune" ? "pas de RG" : fmtPct(m.rgPct)],
+                      ["RG retenue", fmtEUR(totalRgBloc)],
+                    ]);
+                    // Le reste à recevoir sur l'ADD ne s'affiche pas ici (doublon avec
+                    // "Règlements en attente") : seulement le suivi du remboursement.
+                    if (m.addMontant) cols.push([
+                      ["ADD TTC" + (m.addDate ? " le " + fmtDate(m.addDate) : ""), fmtEUR(m.addMontant)],
+                      ["Remboursé / reste", `${fmtEUR(addRembourseTotal(m.id))} / ${fmtEUR(addResteARembourser(m.id))}`],
+                    ]);
+                  }
+                  return (
+                    <div className="flex flex-wrap items-start" style={{ columnGap: 18, rowGap: 4 }}>
+                      {cols.map((col, ci) => (
+                        <div key={ci} className="flex flex-col text-xs leading-snug" style={{ color: COLORS.inkSoft }}>
+                          {col.map(([label, value]) => (
+                            <span key={label} className="whitespace-nowrap">{label} : <span className="font-medium tabular-nums" style={{ color: COLORS.ink }}>{value}</span></span>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
                 {!isProrata && m.addMontant ? (
                   <>
                     <Btn size="sm" variant="ghost" onClick={() => setAddPdfMarcheId(m.id)}>
@@ -6888,16 +7119,48 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
                 const selRgMode = selMarche && selMarche.rgMode;
                 const rgOff = selRgMode === "banque" || selRgMode === "aucune";
                 const rgPctLabel = selMarche && typeof selMarche.rgPct === "number" ? Math.round(selMarche.rgPct * 1000) / 10 : 5;
-                const rgOffLabel = selRgMode === "banque" ? "RG (auto 0 % — couverte par caution banque)" : selRgMode === "aucune" ? "RG (auto 0 % — aucune retenue de garantie)" : `RG (auto si vide, ${rgPctLabel} %)`;
+                const rgOffLabel = selRgMode === "banque" ? "RG (auto 0 % — couverte par caution banque)" : selRgMode === "aucune" ? "RG (auto 0 % — aucune retenue de garantie)" : `RG (auto ${rgPctLabel} % du TTC — modifiable)`;
+                // Montant auto affiché DANS le champ (en grisé) tant que rien n'a
+                // été saisi ; dès qu'on tape une valeur, elle prime.
+                const rgRate = TVA_REGIMES[selMarche?.tvaRegime]?.rate ?? 0.085;
+                const rgTtc = Math.round((num(form.montantHt) + num(form.montantHt) * rgRate) * 100) / 100;
+                const rgPctVal = selMarche && typeof selMarche.rgPct === "number" ? selMarche.rgPct : 0.05;
+                const rgAuto = rgOff ? 0 : Math.round(rgTtc * rgPctVal * 100) / 100;
+                const rgIsAuto = form.rg === "" || form.rg == null;
                 return (
                   <Field label={rgOffLabel}>
-                    <TextInput type="number" step="0.01" value={form.rg} placeholder="0,00" onChange={(e) => setFormAuto({ rg: e.target.value })} />
+                    <TextInput
+                      type="number" step="0.01"
+                      value={rgIsAuto ? (rgAuto ? String(rgAuto) : "") : form.rg}
+                      placeholder="0,00"
+                      style={rgIsAuto ? { color: COLORS.inkSoft } : undefined}
+                      onChange={(e) => setFormAuto({ rg: e.target.value })}
+                    />
+                    {!rgIsAuto && <button type="button" className="text-xs mt-1" onClick={() => setFormAuto({ rg: "" })} style={{ color: COLORS.accent, textDecoration: "underline" }}>revenir à l'auto ({fmtEUR(rgAuto)})</button>}
                   </Field>
                 );
               })()}
               {getMarche(form.marcheId || chantier.marches[0]?.id)?.type !== "prorata" && (
                 <>
-                  <Field label="Prorata"><TextInput type="number" step="0.01" value={form.prorata} onChange={(e) => setFormAuto({ prorata: e.target.value })} /></Field>
+                  {(() => {
+                    const pMarche = getMarche(form.marcheId || chantier.marches[0]?.id) || {};
+                    const pRate = TVA_REGIMES[pMarche.tvaRegime]?.rate ?? 0.085;
+                    const pTtc = Math.round((num(form.montantHt) + num(form.montantHt) * pRate) * 100) / 100;
+                    const pAuto = autoProrataAmount(pMarche, pTtc);
+                    const pRateTxt = prorataRate(pMarche) ? `auto ${(prorataRate(pMarche) * 100).toLocaleString("fr-FR", { maximumFractionDigits: 3 })} % du TTC — modifiable` : "saisie manuelle";
+                    const pIsAuto = form.prorata === "" || form.prorata == null;
+                    return (
+                      <Field label={`Prorata (${pRateTxt})`}>
+                        <TextInput
+                          type="number" step="0.01"
+                          value={pIsAuto ? (pAuto ? String(pAuto) : "") : form.prorata}
+                          style={pIsAuto ? { color: COLORS.inkSoft } : undefined}
+                          onChange={(e) => setFormAuto({ prorata: e.target.value })}
+                        />
+                        {!pIsAuto && pAuto > 0 && <button type="button" className="text-xs mt-1" onClick={() => setFormAuto({ prorata: "" })} style={{ color: COLORS.accent, textDecoration: "underline" }}>revenir à l'auto ({fmtEUR(pAuto)})</button>}
+                      </Field>
+                    );
+                  })()}
                   <Field label="Remb. ADD"><TextInput type="number" step="0.01" value={form.rembAdd} onChange={(e) => setFormAuto({ rembAdd: e.target.value })} /></Field>
                 </>
               )}
@@ -6910,7 +7173,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
                 const rgOff = selMarcheCalc.rgMode === "banque" || selMarcheCalc.rgMode === "aucune";
                 const rgPct = typeof selMarcheCalc.rgPct === "number" ? selMarcheCalc.rgPct : 0.05;
                 const rg = isProrataForm ? 0 : (form.rg !== "" ? num(form.rg) : (rgOff ? 0 : Math.round(ttc * rgPct * 100) / 100));
-                const prorata = isProrataForm ? 0 : num(form.prorata);
+                const prorata = isProrataForm ? 0 : (form.prorata !== "" && form.prorata != null ? num(form.prorata) : autoProrataAmount(selMarcheCalc, ttc));
                 const fournisseurTotal = isProrataForm ? 0 : (form.fournisseurs || []).reduce((a, f) => a + (num(f.montant) || 0), 0);
                 const remb = isProrataForm ? 0 : num(form.rembAdd);
                 const autoTotal = Math.round((ttc - rg - prorata - fournisseurTotal - remb) * 100) / 100;
