@@ -829,7 +829,7 @@ const SIGNATURE_DG_DATA_URI = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAA
 // de la RG : montants par marché, déjà libéré, reste à libérer, rappel de la
 // réception et du délai (garantie d'1 an + 1 mois), et demande de mainlevée
 // de la caution bancaire quand un marché est couvert par caution.
-function LiberationRgPdfModal({ chantier, onClose }) {
+function LiberationRgPdfModal({ chantier, onClose, onGenerated }) {
   const marches = (chantier.marches || []).filter((m) => m.type !== "prorata");
   const rgParMarche = marches.map((m) => ({
     m,
@@ -845,6 +845,10 @@ function LiberationRgPdfModal({ chantier, onClose }) {
   const [reserves, setReserves] = useState("sans");
   const [montant, setMontant] = useState(resteInitial ? String(resteInitial) : "");
   const [genError, setGenError] = useState("");
+  // "idle" | "saving" | "saved" | "error" — copie conservée dans la bulle
+  // "Libération RG" des documents du chantier.
+  const [archiveStatus, setArchiveStatus] = useState("idle");
+  const [archiveErrorMsg, setArchiveErrorMsg] = useState("");
   const isPublic = chantier.marchePublic === true;
   const montantNum = parseFloat(montant) || 0;
   const finGarantie = dateReception ? addYearsIso(dateReception, 1) : null;
@@ -945,7 +949,20 @@ function LiberationRgPdfModal({ chantier, onClose }) {
       </div>
       </body></html>
     `;
-    openPrintableDocument(html, { fileName: `Liberation_RG_${sanitizeFileName(chantier.titre)}.pdf`, onError: setGenError });
+    const fileName = `Liberation_RG_${sanitizeFileName(chantier.titre)}_${date}.pdf`;
+    openPrintableDocument(html, { fileName, onError: setGenError });
+    if (onGenerated) {
+      setArchiveStatus("saving");
+      setArchiveErrorMsg("");
+      generatePdfBlob(html)
+        .then((blob) => onGenerated({ file: new File([blob], fileName, { type: "application/pdf" }) }))
+        .then(() => setArchiveStatus("saved"))
+        .catch((err) => {
+          console.error("Échec de la conservation du courrier de libération de RG", err);
+          setArchiveErrorMsg((err && err.message) || "");
+          setArchiveStatus("error");
+        });
+    }
   }
 
   return (
@@ -978,10 +995,25 @@ function LiberationRgPdfModal({ chantier, onClose }) {
           </div>
           {!dateReception && <p className="text-xs" style={{ color: COLORS.amber }}>Renseignez la date de réception pour qu'elle figure dans le courrier avec la fin du délai de garantie.</p>}
           {genError && <p className="text-xs" style={{ color: COLORS.red }}>{genError}</p>}
+          {archiveStatus === "saving" && (
+            <p className="text-xs flex items-center gap-1.5" style={{ color: COLORS.inkSoft }}>
+              <Loader2 size={12} className="animate-spin" /> Conservation d'une copie dans la bulle « Libération RG »...
+            </p>
+          )}
+          {archiveStatus === "saved" && (
+            <p className="text-xs flex items-center gap-1.5" style={{ color: COLORS.green }}>
+              <Check size={12} /> Copie conservée dans la bulle « Libération RG » de la fiche chantier.
+            </p>
+          )}
+          {archiveStatus === "error" && (
+            <p className="text-xs" style={{ color: COLORS.red }}>
+              Le PDF a bien été généré mais la copie n'a pas pu être conservée dans la fiche chantier{archiveErrorMsg ? ` (${archiveErrorMsg})` : ""}. Vous pouvez l'enregistrer depuis l'aperçu ouvert.
+            </p>
+          )}
         </div>
         <div className="mt-4 flex justify-end gap-2">
           <Btn variant="ghost" onClick={onClose}>Fermer</Btn>
-          <Btn variant="primary" disabled={!montantNum} onClick={generate}>Générer le PDF</Btn>
+          <Btn variant="primary" disabled={!montantNum || archiveStatus === "saving"} onClick={generate}>Générer le PDF</Btn>
         </div>
       </Card>
     </div>
@@ -1783,7 +1815,11 @@ const FIXED_DOC_TYPES = [
   { key: "devisSigne", label: "Devis signé" },
   { key: "pvReception", label: "PV de réception" },
   { key: "dgd", label: "DGD" },
+  // Copies des courriers "Libération de RG" générés (voir LiberationRgPdfModal) :
+  // bulle facultative, jamais comptée comme document manquant.
+  { key: "liberationRg", label: "Libération RG" },
 ];
+const OPTIONAL_DOC_KEYS = ["liberationRg"];
 
 // ---------- Sous-traitance ----------
 // Le DC4 et le contrat de sous-traitance suivent chacun une progression en
@@ -2305,6 +2341,7 @@ function requiredDocuments(chantier) {
     key: t.key,
     label: t.label,
     present: docPresent(docs, t.key),
+    isOptional: OPTIONAL_DOC_KEYS.includes(t.key),
   }));
   // Comme les autres documents, un avenant est "présent" quand un fichier a
   // été déposé dans sa bulle — plus une simple case cochée à la main.
@@ -2319,7 +2356,7 @@ function requiredDocuments(chantier) {
   return [...items, ...avenants, ...bullesPerso];
 }
 function missingDocuments(chantier) {
-  return requiredDocuments(chantier).filter((d) => !d.present && !d.isPerso);
+  return requiredDocuments(chantier).filter((d) => !d.present && !d.isPerso && !d.isOptional);
 }
 // Étend missingDocuments (documents contractuels "fixes" : DC4, CCAP, avenants...)
 // avec les autres bulles de document qui peuvent rester vides sur un chantier :
@@ -5307,6 +5344,33 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
     });
   }
 
+  // Conserve une copie du courrier "Libération de RG" généré dans la bulle
+  // "Libération RG" des documents du chantier (bulle à documents multiples :
+  // chaque courrier s'ajoute, jamais d'écrasement). La bulle est activée
+  // automatiquement si elle ne l'était pas encore. Lève une erreur pour que
+  // la modale puisse l'afficher.
+  async function handleLiberationRgGenerated(file) {
+    if (!unlocked) throw new Error("mode édition verrouillé");
+    const key = "liberationRg";
+    const signRes = await fetch("/api/documents/sign-upload", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chantierId: chantier.id, docKey: key, fileName: file.name }),
+    });
+    const signData = await signRes.json().catch(() => ({}));
+    if (!signRes.ok) throw new Error(signData.error || "Échec de l'envoi du document.");
+    await putSignedFile(signData.signedUrl, file, "Échec de l'envoi du document.");
+    const newEntry = { id: uid("doc"), fileName: signData.fileName, filePath: signData.path, uploadedAt: new Date().toISOString() };
+    const docs = chantier.documents || {};
+    const existing = docEntriesArray(docs, key);
+    const actifs = chantier.docTypesActifs || [];
+    updateChantier({
+      ...chantier,
+      docTypesActifs: actifs.includes(key) ? actifs : [...actifs, key],
+      documents: { ...docs, [key]: [...existing, newEntry] },
+    });
+  }
+
   // ---------- 2 bulles PDF par situation (Récapitulatif + Avancement) ----------
   // Réutilise la même route /api/documents (qui ne connaît que chantierId +
   // docKey) avec un docKey dérivé de l'id de situation ET du type de
@@ -5816,8 +5880,8 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
 
   const docs = chantier.documents || { acteEngagement: false, ccap: false, devisSigne: false, avenants: [] };
   const reqDocs = requiredDocuments(chantier);
-  const missingDocs = reqDocs.filter((d) => !d.present);
-  const coreDocs = reqDocs.filter((d) => !d.isAvenant && !d.isPerso);
+  const missingDocs = reqDocs.filter((d) => !d.present && !d.isOptional);
+  const coreDocs = reqDocs.filter((d) => !d.isAvenant && !d.isPerso && !d.isOptional);
   const docsPresentCount = coreDocs.filter((d) => d.present).length;
   const docsTotalCount = coreDocs.length;
   const docsPresentPct = docsTotalCount ? Math.round((docsPresentCount / docsTotalCount) * 100) : 100;
@@ -7448,7 +7512,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
           onUnmark={() => unmarkPaid(payingSituation.id)}
         />
       )}
-      {showLiberationRg && <LiberationRgPdfModal chantier={chantier} onClose={() => setShowLiberationRg(false)} />}
+      {showLiberationRg && <LiberationRgPdfModal chantier={chantier} onClose={() => setShowLiberationRg(false)} onGenerated={({ file }) => handleLiberationRgGenerated(file)} />}
       {addPdfMarcheId && (
         <AvanceDemarragePdfModal
           chantier={chantier}
