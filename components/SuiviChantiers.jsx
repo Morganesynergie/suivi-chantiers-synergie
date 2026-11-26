@@ -4956,34 +4956,36 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
       <html><head><title>DGD — ${esc(chantier.titre)}</title>
       <style>
         @page{size:A4 portrait;margin:10mm 12mm;}
-        body{font-family:system-ui,sans-serif;color:#16233B;padding:32px;font-size:10.5px;}
-        h1{font-size:18px;margin:0;line-height:1.2;}
-        h2{font-size:13px;margin:16px 0 4px 0;color:#16233B;text-transform:uppercase;letter-spacing:.04em;border-bottom:2px solid #16233B;padding-bottom:2px;break-after:avoid;}
-        h3{font-size:11.5px;font-weight:700;margin:10px 0 4px 0;border-bottom:1px solid #E5E1D8;padding-bottom:2px;break-after:avoid;}
+        body{font-family:system-ui,sans-serif;color:#16233B;padding:32px;font-size:9.5px;}
+        #page{width:186mm;margin:0 auto;transform-origin:top left;}
+        .cols{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start;}
+        h1{font-size:16px;margin:0;line-height:1.2;}
+        h2{font-size:11.5px;margin:9px 0 3px 0;color:#16233B;text-transform:uppercase;letter-spacing:.04em;border-bottom:2px solid #16233B;padding-bottom:2px;break-after:avoid;}
+        h3{font-size:10px;font-weight:700;margin:6px 0 2px 0;border-bottom:1px solid #E5E1D8;padding-bottom:2px;break-after:avoid;}
         .eyebrow{font-size:9px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#8A93A3;margin-bottom:1px;}
-        .header{display:flex;align-items:center;justify-content:space-between;gap:14px;border-bottom:2px solid #16233B;padding-bottom:6px;margin-bottom:8px;}
-        .header img{height:26px;}
+        .header{display:flex;align-items:center;justify-content:space-between;gap:14px;border-bottom:2px solid #16233B;padding-bottom:4px;margin-bottom:5px;}
+        .header img{height:22px;}
         .header-title{flex:1;min-width:0;}
         .header .meta{text-align:right;font-size:9.5px;color:#5B6472;white-space:nowrap;}
-        .infos{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 10px;margin-bottom:4px;}
-        .info{background:#F7F5EF;border-radius:5px;padding:3px 8px;display:flex;flex-direction:column;}
+        .infos{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 10px;margin-bottom:2px;}
+        .info{background:#F7F5EF;border-radius:5px;padding:2px 8px;display:flex;flex-direction:column;}
         .info-label{font-size:8px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#8A93A3;}
-        .info-value{font-size:11px;font-weight:600;}
-        table{width:100%;border-collapse:collapse;font-size:9.5px;margin-bottom:4px;}
+        .info-value{font-size:10px;font-weight:600;}
+        table{width:100%;border-collapse:collapse;font-size:8.5px;margin-bottom:2px;}
         thead{display:table-header-group;}
         tr{break-inside:avoid;}
-        th,td{border:1px solid #ddd;padding:2px 5px;text-align:left;line-height:1.25;}
-        th{background:#F7F5EF;font-size:8.5px;text-transform:uppercase;letter-spacing:.02em;color:#5B6472;}
+        th,td{border:1px solid #ddd;padding:1px 4px;text-align:left;line-height:1.2;}
+        th{background:#F7F5EF;font-size:7.5px;text-transform:uppercase;letter-spacing:.02em;color:#5B6472;}
         td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;}
         td.nowrap{white-space:nowrap;}
         .sub{font-size:8.5px;color:#8A93A3;}
         tr.total td{background:#F7F5EF;font-weight:700;}
-        table.kv{width:62%;margin-left:auto;}
+        table.kv{width:100%;}
         table.kv tr.strong td{font-weight:700;background:#FBFAF7;}
-        table.kv tr.final td{font-weight:800;background:#16233B;color:#fff;font-size:11px;}
-        .sign{display:flex;gap:24px;margin-top:14px;break-inside:avoid;}
-        .sign div{flex:1;border:1px solid #bbb;border-radius:6px;height:68px;padding:6px 8px;font-size:9.5px;color:#5B6472;}
-        .note{font-size:9px;color:#8A93A3;margin-top:6px;}
+        table.kv tr.final td{font-weight:800;background:#16233B;color:#fff;font-size:10px;}
+        .sign{display:flex;gap:24px;margin-top:8px;break-inside:avoid;}
+        .sign div{flex:1;border:1px solid #bbb;border-radius:6px;height:52px;padding:4px 8px;font-size:8.5px;color:#5B6472;}
+        .note{font-size:8px;color:#8A93A3;margin-top:3px;}
         .close-bar{position:sticky;top:0;z-index:10;background:linear-gradient(120deg,#16233B 0%,#22314D 100%);padding:10px 16px;margin:-32px -32px 24px -32px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;}
         .close-bar-brand{display:flex;align-items:center;gap:10px;}
         .close-bar-brand img{height:22px;width:auto;display:block;}
@@ -5000,6 +5002,7 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
           <button class="close-btn" onclick="window.close()">✕ Fermer</button>
         </div>
       </div>
+      <div id="page">
       <div class="header">
         <img src="${LOGO_SYNERGIE}" alt="SYNERGIE BTP" />
         <div class="header-title">
@@ -5017,16 +5020,35 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
       ${sitsBlocs}
 
       <h2>3. Décompte général</h2>
-      ${decompte}
-      ${addTable}
-      ${rgTable}
-      ${cessTable}
+      <div class="cols">
+        <div>${decompte}</div>
+        <div>${addTable}${rgTable}${cessTable}</div>
+      </div>
       <p class="note">Montants en euros. Le reste à régler tient compte des trop-perçus / écarts de règlement déjà constatés ; la retenue de garantie restant à libérer est à part.</p>
 
       <div class="sign">
         <div>Pour l'entreprise — SYNERGIE BTP<br/>Date, nom, signature</div>
         <div>Pour le maître d'ouvrage / client<br/>Date, nom, signature</div>
       </div>
+      </div>
+      <script>
+        // Tient sur UNE page A4 : si le contenu dépasse la zone imprimable
+        // (277 mm), on le réduit proportionnellement (jamais en dessous de 50 %).
+        function fitOnePage(){
+          var el=document.getElementById('page'); if(!el) return;
+          el.style.zoom=1;
+          var probe=document.createElement('div'); probe.style.cssText='position:absolute;visibility:hidden;height:268mm;width:1px';
+          document.body.appendChild(probe); var avail=probe.getBoundingClientRect().height; document.body.removeChild(probe);
+          var z=1;
+          for(var i=0;i<8;i++){
+            var h=el.getBoundingClientRect().height;
+            if(h<=avail||z<=0.5) break;
+            z=Math.max(0.5, z*avail/h*0.995); el.style.zoom=z;
+          }
+        }
+        window.addEventListener('load',fitOnePage);
+        window.addEventListener('beforeprint',fitOnePage);
+      </script>
       </body></html>
     `;
     const fileName = `DGD_${sanitizeFileName(chantier.titre)}.pdf`;
