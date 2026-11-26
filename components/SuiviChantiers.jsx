@@ -852,7 +852,7 @@ function LiberationRgPdfModal({ chantier, onClose }) {
     const cadre = isPublic
       ? "conformément aux stipulations du CCAG applicable et du Code de la commande publique, la retenue de garantie devant être restituée au plus tard un mois après l'expiration du délai de garantie"
       : "conformément à la loi n°71-584 du 16 juillet 1971, la retenue de garantie devant être restituée au plus tard un mois après l'expiration du délai d'un an à compter de la réception, en l'absence d'opposition motivée du maître d'ouvrage";
-    const tableRows = rgParMarche.filter((r) => r.retenu > 0).map((r) => `<tr><td>${esc(marcheDisplayName(r.m))}</td><td class="num">${r.m.montantHt ? fmtEUR(r.m.montantHt) : "—"}</td><td class="num">${fmtEUR(r.retenu)}</td></tr>`).join("");
+    const tableRows = rgParMarche.filter((r) => r.retenu > 0).map((r) => `<tr><td>${esc(marcheDisplayName(r.m))}</td><td class="num">${r.m.montantHt ? fmtEUR(r.m.montantHt) : "—"}</td><td class="num">${r.m.montantHt ? fmtEUR(Math.round(Number(r.m.montantHt) * (1 + (TVA_REGIMES[r.m.tvaRegime]?.rate ?? 0.085)) * 100) / 100) : "—"}</td><td class="num">${fmtEUR(r.retenu)}</td></tr>`).join("");
     const cautionsHtml = cautions.length ? `
       <p>Par ailleurs, ${cautions.length > 1 ? "les marchés suivants sont couverts par une caution bancaire" : "le marché suivant est couvert par une caution bancaire"} en substitution de la retenue de garantie (${cautions.map((m) => esc(marcheDisplayName(m)) + (m.montantCaution ? " — " + fmtEUR(m.montantCaution) : "")).join(" ; ")}). Nous vous demandons de bien vouloir nous remettre la <strong>mainlevée de cette caution</strong> à l'issue du délai de garantie.</p>` : "";
     const receptionTxt = dateReception
@@ -921,12 +921,12 @@ function LiberationRgPdfModal({ chantier, onClose }) {
       <p>${receptionTxt}</p>
       <p>À ce jour, la retenue de garantie opérée sur nos situations de travaux s'élève à <strong>${fmtEUR(totalRetenu)}</strong>${dejaLibere > 0 ? `, dont ${fmtEUR(dejaLibere)} ont déjà été libérés` : ""} :</p>
       <table>
-        <thead><tr><th>Marché</th><th>Montant HT du marché</th><th>RG retenue</th></tr></thead>
+        <thead><tr><th>Marché</th><th>Montant HT du marché</th><th>Montant TTC du marché</th><th>RG retenue</th></tr></thead>
         <tbody>
-          ${tableRows || '<tr><td colspan="3" style="text-align:center;color:#999">—</td></tr>'}
-          <tr class="total"><td colspan="2">Total retenue de garantie</td><td class="num">${fmtEUR(totalRetenu)}</td></tr>
-          ${dejaLibere > 0 ? `<tr><td colspan="2">Déjà libérée</td><td class="num">− ${fmtEUR(dejaLibere)}</td></tr>` : ""}
-          <tr class="final"><td colspan="2">RG dont nous demandons la libération</td><td class="num">${fmtEUR(montantNum)}</td></tr>
+          ${tableRows || '<tr><td colspan="4" style="text-align:center;color:#999">—</td></tr>'}
+          <tr class="total"><td colspan="3">Total retenue de garantie</td><td class="num">${fmtEUR(totalRetenu)}</td></tr>
+          ${dejaLibere > 0 ? `<tr><td colspan="3">Déjà libérée</td><td class="num">− ${fmtEUR(dejaLibere)}</td></tr>` : ""}
+          <tr class="final"><td colspan="3">RG dont nous demandons la libération</td><td class="num">${fmtEUR(montantNum)}</td></tr>
         </tbody>
       </table>
       <p><em>Soit ${montantEnLettresFr(montantNum)}</em></p>
