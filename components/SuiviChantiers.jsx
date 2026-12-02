@@ -835,10 +835,18 @@ function LiberationRgPdfModal({ chantier, onClose, onGenerated }) {
     m,
     retenu: Math.round((chantier.situations || []).filter((s) => s.marcheId === m.id).reduce((a, s) => a + (Number(s.rg) || 0), 0) * 100) / 100,
   }));
-  const totalRetenu = Math.round(rgParMarche.reduce((a, r) => a + r.retenu, 0) * 100) / 100;
-  const dejaLibere = Math.round((chantier.rgReglees || []).reduce((a, r) => a + (Number(r.montant) || 0), 0) * 100) / 100;
+  // Une demande peut porter sur TOUS les lots (défaut) ou sur UN SEUL lot
+  // (marché principal, un TS...) : "all" ou l'id du marché. La RG déjà libérée
+  // (chantier.rgReglees) n'est pas rattachée à un lot : elle n'est déduite que
+  // pour une demande sur tous les lots.
+  const [lot, setLot] = useState("all");
+  const rgSel = lot === "all" ? rgParMarche : rgParMarche.filter((r) => r.m.id === lot);
+  const marchesSel = rgSel.map((r) => r.m);
+  const lotMarche = lot === "all" ? null : marches.find((m) => m.id === lot) || null;
+  const totalRetenu = Math.round(rgSel.reduce((a, r) => a + r.retenu, 0) * 100) / 100;
+  const dejaLibere = lot === "all" ? Math.round((chantier.rgReglees || []).reduce((a, r) => a + (Number(r.montant) || 0), 0) * 100) / 100 : 0;
   const resteInitial = Math.max(0, Math.round((totalRetenu - dejaLibere) * 100) / 100);
-  const cautions = marches.filter((m) => m.rgMode === "banque");
+  const cautions = marchesSel.filter((m) => m.rgMode === "banque");
   const [destinataire, setDestinataire] = useState(chantier.client || "");
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [dateReception, setDateReception] = useState(chantier.dateReception || "");
@@ -851,6 +859,14 @@ function LiberationRgPdfModal({ chantier, onClose, onGenerated }) {
   const [archiveErrorMsg, setArchiveErrorMsg] = useState("");
   const isPublic = chantier.marchePublic === true;
   const montantNum = parseFloat(montant) || 0;
+  function changeLot(value) {
+    setLot(value);
+    const sel = value === "all" ? rgParMarche : rgParMarche.filter((r) => r.m.id === value);
+    const tot = Math.round(sel.reduce((a, r) => a + r.retenu, 0) * 100) / 100;
+    const deja = value === "all" ? Math.round((chantier.rgReglees || []).reduce((a, r) => a + (Number(r.montant) || 0), 0) * 100) / 100 : 0;
+    const reste = Math.max(0, Math.round((tot - deja) * 100) / 100);
+    setMontant(reste ? String(reste) : "");
+  }
   const finGarantie = dateReception ? addYearsIso(dateReception, 1) : null;
 
   function generate() {
@@ -860,7 +876,7 @@ function LiberationRgPdfModal({ chantier, onClose, onGenerated }) {
     const cadre = isPublic
       ? "conformément aux stipulations du CCAG applicable et du Code de la commande publique, la retenue de garantie devant être restituée au plus tard un mois après l'expiration du délai de garantie"
       : "conformément à la loi n°71-584 du 16 juillet 1971, la retenue de garantie devant être restituée au plus tard un mois après l'expiration du délai d'un an à compter de la réception, en l'absence d'opposition motivée du maître d'ouvrage";
-    const tableRows = rgParMarche.filter((r) => r.retenu > 0).map((r) => `<tr><td>${esc(marcheDisplayName(r.m))}</td><td class="num">${r.m.montantHt ? fmtEUR(r.m.montantHt) : "—"}</td><td class="num">${r.m.montantHt ? fmtEUR(Math.round(Number(r.m.montantHt) * (1 + (TVA_REGIMES[r.m.tvaRegime]?.rate ?? 0.085)) * 100) / 100) : "—"}</td><td class="num">${fmtEUR(r.retenu)}</td></tr>`).join("");
+    const tableRows = rgSel.filter((r) => r.retenu > 0).map((r) => `<tr><td>${esc(marcheDisplayName(r.m))}</td><td class="num">${r.m.montantHt ? fmtEUR(r.m.montantHt) : "—"}</td><td class="num">${r.m.montantHt ? fmtEUR(Math.round(Number(r.m.montantHt) * (1 + (TVA_REGIMES[r.m.tvaRegime]?.rate ?? 0.085)) * 100) / 100) : "—"}</td><td class="num">${fmtEUR(r.retenu)}</td></tr>`).join("");
     const cautionsHtml = cautions.length ? `
       <p>Par ailleurs, ${cautions.length > 1 ? "les marchés suivants sont couverts par une caution bancaire" : "le marché suivant est couvert par une caution bancaire"} en substitution de la retenue de garantie (${cautions.map((m) => esc(marcheDisplayName(m)) + (m.montantCaution ? " — " + fmtEUR(m.montantCaution) : "")).join(" ; ")}). Nous vous demandons de bien vouloir nous remettre la <strong>mainlevée de cette caution</strong> à l'issue du délai de garantie.</p>` : "";
     const receptionTxt = dateReception
@@ -924,10 +940,11 @@ function LiberationRgPdfModal({ chantier, onClose, onGenerated }) {
       <div class="objet">
         <div><span class="k">Objet :</span> Demande de libération de la retenue de garantie</div>
         <div><span class="k">Chantier :</span> ${esc(chantier.titre)}${chantier.nChantier ? " — " + esc(chantier.nChantier) : ""}</div>
+        ${lotMarche ? `<div><span class="k">Lot :</span> ${esc(marcheDisplayName(lotMarche))}</div>` : ""}
       </div>
       <p>Madame, Monsieur,</p>
       <p>${receptionTxt}</p>
-      <p>À ce jour, la retenue de garantie opérée sur nos situations de travaux s'élève à <strong>${fmtEUR(totalRetenu)}</strong>${dejaLibere > 0 ? `, dont ${fmtEUR(dejaLibere)} ont déjà été libérés` : ""} :</p>
+      <p>À ce jour, la retenue de garantie opérée sur nos situations de travaux${lotMarche ? ` du lot « ${esc(marcheDisplayName(lotMarche))} »` : ""} s'élève à <strong>${fmtEUR(totalRetenu)}</strong>${dejaLibere > 0 ? `, dont ${fmtEUR(dejaLibere)} ont déjà été libérés` : ""} :</p>
       <table>
         <thead><tr><th>Marché</th><th>Montant HT du marché</th><th>Montant TTC du marché</th><th>RG retenue</th></tr></thead>
         <tbody>
@@ -949,7 +966,7 @@ function LiberationRgPdfModal({ chantier, onClose, onGenerated }) {
       </div>
       </body></html>
     `;
-    const fileName = `Liberation_RG_${sanitizeFileName(chantier.titre)}_${date}.pdf`;
+    const fileName = `Liberation_RG_${sanitizeFileName(chantier.titre)}${lotMarche ? "_" + sanitizeFileName(marcheDisplayName(lotMarche)) : ""}_${date}.pdf`;
     openPrintableDocument(html, { fileName, onError: setGenError });
     if (onGenerated) {
       setArchiveStatus("saving");
@@ -973,9 +990,19 @@ function LiberationRgPdfModal({ chantier, onClose, onGenerated }) {
           <button onClick={onClose}><X size={18} color={COLORS.inkSoft} /></button>
         </div>
         <p className="text-xs mb-4" style={{ color: COLORS.inkSoft }}>
-          Courrier de demande de libération de la retenue de garantie de {chantier.titre}. RG retenue : {fmtEUR(totalRetenu)}{dejaLibere > 0 ? ` · déjà libérée : ${fmtEUR(dejaLibere)}` : ""}.
+          Courrier de demande de libération de la retenue de garantie de {chantier.titre}. RG retenue{lotMarche ? ` (${marcheDisplayName(lotMarche)})` : ""} : {fmtEUR(totalRetenu)}{dejaLibere > 0 ? ` · déjà libérée : ${fmtEUR(dejaLibere)}` : ""}.
         </p>
         <div className="flex flex-col gap-3">
+          {marches.length > 1 && (
+            <Field label="Lot concerné (une demande par lot)">
+              <select value={lot} onChange={(e) => changeLot(e.target.value)} style={inputStyle} className="outline-none focus:ring-2">
+                <option value="all">Tous les lots — {fmtEUR(Math.round(rgParMarche.reduce((a, r) => a + r.retenu, 0) * 100) / 100)}</option>
+                {rgParMarche.map((r) => (
+                  <option key={r.m.id} value={r.m.id}>{marcheDisplayName(r.m)} — RG retenue {fmtEUR(r.retenu)}</option>
+                ))}
+              </select>
+            </Field>
+          )}
           <Field label="Client (nom + adresse, une ligne par info)">
             <textarea value={destinataire} onChange={(e) => setDestinataire(e.target.value)} rows={3} style={{ ...inputStyle, resize: "vertical", fontFamily: "inherit" }} className="outline-none focus:ring-2" />
           </Field>
@@ -993,6 +1020,7 @@ function LiberationRgPdfModal({ chantier, onClose, onGenerated }) {
             </Field>
             <Field label="Montant de RG à libérer (€)"><TextInput type="number" step="0.01" value={montant} onChange={(e) => setMontant(e.target.value)} /></Field>
           </div>
+          {lot !== "all" && <p className="text-xs" style={{ color: COLORS.inkSoft }}>La RG déjà libérée n'est pas rattachée à un lot : elle n'est pas déduite ici, vérifiez le montant.</p>}
           {!dateReception && <p className="text-xs" style={{ color: COLORS.amber }}>Renseignez la date de réception pour qu'elle figure dans le courrier avec la fin du délai de garantie.</p>}
           {genError && <p className="text-xs" style={{ color: COLORS.red }}>{genError}</p>}
           {archiveStatus === "saving" && (
