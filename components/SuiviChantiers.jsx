@@ -1225,7 +1225,7 @@ function contratSousTraitanceHtml({ chantier, entry, sousTraitant, fields }) {
       .moa-block{margin-top:28px;padding-top:14px;border-top:1.5px solid #16233B;}
       .moa-fields{margin:10px 0;}
       .moa-fields .row{margin:4px 0;}
-      .moa-fields .fill{display:inline-block;border-bottom:1px solid #16233B;min-width:220px;padding:0 3px 4px 3px;}
+      .moa-fields .fill{display:inline-block;border-bottom:1px solid #16233B;min-width:220px;padding:0 3px 2px 3px;vertical-align:baseline;}
     </style></head><body>
     <div class="cover">
       <img class="logo" src="${LOGO_SYNERGIE}" alt="SYNERGIE BTP" />
@@ -1317,9 +1317,9 @@ function contratSousTraitanceHtml({ chantier, entry, sousTraitant, fields }) {
       <div class="moa-block avoid-break">
         ${CONTRAT_MOA_ACCEPTATION_HTML}
         <div class="moa-fields">
-          <div class="row">Je soussigné(e), Nom/Raison sociale du maître d'ouvrage : <span class="fill">${fields.moaRaisonSociale || chantier.titre || ""}</span></div>
-          <div class="row">Représenté par : <span class="fill">${fields.moaRepresentant || ""}</span></div>
-          <div class="row">Fait à : <span class="fill">${fields.moaFaitA || ""}</span> &nbsp; Le : <span class="fill">${fmtDate(fields.moaDate) || ""}</span></div>
+          <div class="row">Je soussigné(e), Nom/Raison sociale du maître d'ouvrage : <span class="fill">${fields.moaRaisonSociale || chantier.titre || "&nbsp;"}</span></div>
+          <div class="row">Représenté par : <span class="fill">${fields.moaRepresentant || "&nbsp;"}</span></div>
+          <div class="row">Fait à : <span class="fill">${fields.moaFaitA || "&nbsp;"}</span> &nbsp; Le : <span class="fill">${(fields.moaDate ? fmtDate(fields.moaDate) : "") || "&nbsp;"}</span></div>
         </div>
         <div class="sig-block" style="margin-top:10px;max-width:340px;">
           <div class="sig-title">Signature et cachet du maître d'ouvrage</div>
@@ -1354,7 +1354,7 @@ function ContratSousTraitancePdfModal({ chantier, entry, sousTraitant, onClose }
   const [dateFait, setDateFait] = useState(new Date().toISOString().slice(0, 10));
   const [moaRaisonSociale, setMoaRaisonSociale] = useState(chantier.titre || "");
   const [moaRepresentant, setMoaRepresentant] = useState(chantier.client || "");
-  const [moaFaitA, setMoaFaitA] = useState("Petit-Bourg");
+  const [moaFaitA, setMoaFaitA] = useState("");
   const [moaDate, setMoaDate] = useState("");
   const [pieces, setPieces] = useState(() => sousTraitancePiecesChecklist(sousTraitant));
   const [genError, setGenError] = useState("");
@@ -1651,7 +1651,7 @@ function dc4Html({ chantier, entry, sousTraitant, fields }) {
         <p style="margin-top:14px;">Le représentant de l'acheteur, compétent pour signer le marché public, accepte le sous-traitant et agrée ses conditions de paiement.</p>
         <div class="sig-grid avoid-break">
           <div class="sig-block" style="max-width:360px;">
-            <div class="sig-fait">Fait à ${fields.moaFaitA || ""}, le ${fmtDate(fields.moaDate) || ""}</div>
+            <div class="sig-fait">Fait à ${fields.moaFaitA || "…………………"}, le ${fields.moaDate ? fmtDate(fields.moaDate) : "…………………"}</div>
             <div class="sig-title">Le représentant de l'acheteur</div>
             <div>${acheteur}</div>
           </div>
