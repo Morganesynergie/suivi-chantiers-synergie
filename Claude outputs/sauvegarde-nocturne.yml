@@ -1,0 +1,118 @@
+name: Sauvegarde nocturne
+
+# Chaque nuit à 02h00 (heure de Guadeloupe, UTC-4) = 06h00 UTC.
+# Peut aussi être lancée à la main : onglet "Actions" > "Sauvegarde nocturne" > "Run workflow".
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: sauvegarde-nocturne
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sauvegarde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      DEST: gdrive:Sauvegardes-Synergie
+      CHANTIERS_URL: https://tdohyuicrajhwaikeayc.supabase.co
+      PORTAIL_URL: https://mtngptrrjxuyzyiwhuum.supabase.co
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Date du jour et installation de rclone
+        run: |
+          echo "DATE=$(TZ=America/Guadeloupe date +%F)" >> "$GITHUB_ENV"
+          curl -fsSL https://rclone.org/install.sh | sudo bash
+
+      - name: Connexion à Google Drive
+        env:
+          GDRIVE_TOKEN: ${{ secrets.GDRIVE_TOKEN }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '[gdrive]\ntype = drive\nscope = drive\ntoken = %s\n' "$GDRIVE_TOKEN" > ~/.config/rclone/rclone.conf
+          rclone lsd gdrive: > /dev/null
+
+      - name: Dossiers de travail
+        run: mkdir -p work/bases work/fichiers work/etat work/code
+
+      - name: Sauvegarde des bases de données (pg_dump)
+        env:
+          CHANTIERS_DB_URL: ${{ secrets.SUPABASE_CHANTIERS_DB_URL }}
+          PORTAIL_DB_URL: ${{ secrets.SUPABASE_PORTAIL_DB_URL }}
+        run: |
+          dump() { # $1 = nom, $2 = url
+            docker run --rm postgres:17 pg_dump "$2" \
+              --schema=public --schema=auth --schema=storage --no-owner --no-privileges \
+              | gzip -9 > "work/bases/$1.sql.gz"
+            test "$(stat -c %s "work/bases/$1.sql.gz")" -gt 2000 || { echo "Dump $1 anormalement petit"; exit 1; }
+            echo "Dump $1 : $(du -h "work/bases/$1.sql.gz" | cut -f1)"
+          }
+          dump suivi-chantiers "$CHANTIERS_DB_URL"
+          dump portail-social "$PORTAIL_DB_URL"
+
+      - name: Récupération des manifestes de la veille
+        if: ${{ !cancelled() }}
+        run: |
+          rclone copy "$DEST/etat" work/etat || true
+
+      - name: Fichiers du suivi de chantiers (nouveaux / modifiés)
+        id: fichiers_chantiers
+        if: ${{ !cancelled() }}
+        env:
+          SERVICE_KEY: ${{ secrets.SUPABASE_CHANTIERS_SERVICE_KEY }}
+        run: node scripts/sauvegarde/storage.mjs suivi-chantiers "$CHANTIERS_URL" work/fichiers work/etat/manifeste-suivi-chantiers.json
+
+      - name: Fichiers du portail social (nouveaux / modifiés)
+        id: fichiers_portail
+        if: ${{ !cancelled() }}
+        env:
+          SERVICE_KEY: ${{ secrets.SUPABASE_PORTAIL_SERVICE_KEY }}
+        run: node scripts/sauvegarde/storage.mjs portail-social "$PORTAIL_URL" work/fichiers work/etat/manifeste-portail-social.json
+
+      - name: Copie du code source (optionnel)
+        if: ${{ !cancelled() }}
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          if [ -z "$GH_PAT" ]; then echo "Pas de GH_PAT : copie du code ignorée (le code reste sur GitHub)."; exit 0; fi
+          for repo in synergie-portail suivi-chantiers-synergie; do
+            if git clone --quiet --mirror "https://x-access-token:${GH_PAT}@github.com/Morganesynergie/${repo}.git" "tmp-$repo.git"; then
+              tar czf "work/code/${repo}.tar.gz" "tmp-$repo.git"
+            else
+              echo "::warning::Dépôt ${repo} introuvable avec ce jeton"
+            fi
+          done
+
+      - name: Envoi sur Google Drive
+        if: ${{ !cancelled() }}
+        run: |
+          rclone copy work/bases "$DEST/bases/$DATE" --stats-one-line -v
+          # Fichiers : on AJOUTE les nouveaux et on garde l'ancienne version de ceux qui changent.
+          # Rien n'est jamais supprimé du miroir, même si un fichier disparaît de l'application.
+          if [ -n "$(ls -A work/fichiers)" ]; then
+            rclone copy work/fichiers "$DEST/fichiers" --checksum \
+              --backup-dir "$DEST/fichiers-anciennes-versions/$DATE" --stats-one-line -v
+          fi
+          if [ -n "$(ls -A work/code)" ]; then
+            rclone copy work/code "$DEST/code/$DATE" --stats-one-line -v
+          fi
+          rclone copy work/etat "$DEST/etat" -v
+          echo "Dernière sauvegarde réussie : $(TZ=America/Guadeloupe date '+%d/%m/%Y %H:%M')" > work/dernier-succes.txt
+          rclone copyto work/dernier-succes.txt "$DEST/dernier-succes.txt"
+
+      - name: Nettoyage des anciennes sauvegardes (conservées 60 jours)
+        if: ${{ !cancelled() }}
+        run: |
+          rclone delete "$DEST/bases" --min-age 60d --rmdirs || true
+          rclone delete "$DEST/code" --min-age 60d --rmdirs || true
+          rclone delete "$DEST/fichiers-anciennes-versions" --min-age 120d --rmdirs || true
