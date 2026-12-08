@@ -7494,7 +7494,6 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
               <Field label="Date envoi"><TextInput type="date" value={form.dateEnvoi} onChange={(e) => setForm({ ...form, dateEnvoi: e.target.value })} /></Field>
               <Field label="Date dépôt Chorus"><TextInput type="date" value={form.dateDepotChorus || ""} onChange={(e) => setForm({ ...form, dateDepotChorus: e.target.value })} /></Field>
               <Field label="Validation BET"><TextInput type="date" value={form.validBet} onChange={(e) => setForm({ ...form, validBet: e.target.value })} /></Field>
-              <Field label="Validation AMO"><TextInput type="date" value={form.validAmo} onChange={(e) => setForm({ ...form, validAmo: e.target.value })} /></Field>
               <Field label="Date paiement (laisser vide si non réglé)"><TextInput type="date" value={form.datePaiement} onChange={(e) => setForm({ ...form, datePaiement: e.target.value })} /></Field>
               <Field label="Montant réglé (si différent du montant à recevoir)"><TextInput type="number" step="0.01" value={form.montantRegle ?? ""} onChange={(e) => setForm({ ...form, montantRegle: e.target.value })} /></Field>
               <Field label="Note"><TextInput value={form.note || ""} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder="Remarque, contexte..." /></Field>
