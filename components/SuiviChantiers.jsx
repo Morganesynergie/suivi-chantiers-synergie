@@ -7427,11 +7427,12 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
                 return (
                   <Field label={rgOffLabel}>
                     <TextInput
-                      type="number" step="0.01"
-                      value={rgIsAuto ? (rgAuto ? String(rgAuto) : "") : form.rg}
+                      type="text" inputMode="decimal" autoComplete="off"
+                      value={String(rgIsAuto ? (rgAuto ? rgAuto : "") : form.rg).replace(".", ",")}
                       placeholder="0,00"
+                      onFocus={(e) => { if (rgIsAuto) e.target.select(); }}
                       style={rgIsAuto ? { color: COLORS.inkSoft } : undefined}
-                      onChange={(e) => setFormAuto({ rg: e.target.value })}
+                      onChange={(e) => { const v = e.target.value.replace(/\s/g, ""); if (/^\d*[.,]?\d{0,2}$/.test(v)) setFormAuto({ rg: v.replace(",", ".") }); }}
                     />
                     {!rgIsAuto && <button type="button" className="text-xs mt-1" onClick={() => setFormAuto({ rg: "" })} style={{ color: COLORS.accent, textDecoration: "underline" }}>revenir à l'auto ({fmtEUR(rgAuto)})</button>}
                   </Field>
@@ -7449,10 +7450,11 @@ function ChantierDetail({ chantier, updateChantier, unlocked, setTab, onArchiveC
                     return (
                       <Field label={`Prorata (${pRateTxt})`}>
                         <TextInput
-                          type="number" step="0.01"
-                          value={pIsAuto ? (pAuto ? String(pAuto) : "") : form.prorata}
+                          type="text" inputMode="decimal" autoComplete="off"
+                          value={String(pIsAuto ? (pAuto ? pAuto : "") : form.prorata).replace(".", ",")}
+                          onFocus={(e) => { if (pIsAuto) e.target.select(); }}
                           style={pIsAuto ? { color: COLORS.inkSoft } : undefined}
-                          onChange={(e) => setFormAuto({ prorata: e.target.value })}
+                          onChange={(e) => { const v = e.target.value.replace(/\s/g, ""); if (/^\d*[.,]?\d{0,2}$/.test(v)) setFormAuto({ prorata: v.replace(",", ".") }); }}
                         />
                         {!pIsAuto && pAuto > 0 && <button type="button" className="text-xs mt-1" onClick={() => setFormAuto({ prorata: "" })} style={{ color: COLORS.accent, textDecoration: "underline" }}>revenir à l'auto ({fmtEUR(pAuto)})</button>}
                       </Field>
